@@ -1,0 +1,9 @@
+{
+  "appId": "com.dedkil.nova",
+  "appName": "NOVA AI",
+  "webDir": ".",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
