@@ -4,7 +4,9 @@ import io
 import json
 import logging
 import os
-from datetime import date, datetime
+import re
+import html
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -119,7 +121,63 @@ async def init_db():
             user_id INTEGER PRIMARY KEY,
             persona TEXT DEFAULT 'normal'
         )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            remind_time TEXT NOT NULL
+        )""")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_reminders_time ON reminders(remind_time)")
         await db.commit()
+
+
+async def add_reminder_db(user_id, text, remind_time):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "INSERT INTO reminders (user_id, text, remind_time) VALUES (?, ?, ?)",
+            (user_id, text, remind_time)
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def get_pending_reminders():
+    """Возвращает напоминания, время которых уже наступило."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT id, user_id, text FROM reminders WHERE remind_time <= ? ORDER BY remind_time",
+            (now,)
+        )
+        return await cursor.fetchall()
+
+
+async def delete_reminder_db(reminder_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+        await db.commit()
+
+
+async def reminder_worker():
+    """Фоновая проверка и отправка напоминаний."""
+    while True:
+        try:
+            pending = await get_pending_reminders()
+            for reminder_id, user_id, reminder_text in pending:
+                try:
+                    await bot.send_message(
+                        user_id,
+                        "⏰ <b>Напоминание!</b>\\n\\n" + html.escape(reminder_text),
+                        parse_mode="HTML"
+                    )
+                    await delete_reminder_db(reminder_id)
+                    log.info("Reminder %s sent to user %s", reminder_id, user_id)
+                except Exception:
+                    # Не удаляем напоминание: worker попробует отправить его снова.
+                    log.exception("Could not send reminder %s to user %s", reminder_id, user_id)
+        except Exception:
+            log.exception("Reminder worker failed")
+        await asyncio.sleep(30)
 
 
 async def add_message_db(user_id, role, content):
@@ -638,6 +696,50 @@ async def cmd_export(message: Message):
     )
 
 
+@dp.message(Command("remind"))
+async def cmd_remind(message: Message):
+    # Формат: /remind 15m Выпить воды
+    raw_text = message.text or ""
+    args = re.sub(r"^/remind(?:@\\w+)?", "", raw_text, count=1).strip()
+    match = re.fullmatch(r"(\\d+)([mhd])\\s+(.+)", args, flags=re.IGNORECASE)
+    if not match:
+        await message.answer(
+            "Неверный формат. Примеры:\\n"
+            "/remind 15m Выпить чай — через 15 минут\\n"
+            "/remind 2h Позвонить маме — через 2 часа\\n"
+            "/remind 1d Купить хлеб — через 1 день"
+        )
+        return
+
+    amount = int(match.group(1))
+    unit = match.group(2).lower()
+    reminder_text = match.group(3).strip()
+    if amount < 1 or amount > 365 or not reminder_text:
+        await message.answer("Укажи время от 1 до 365 единиц и текст напоминания.")
+        return
+
+    if unit == "m":
+        delta = timedelta(minutes=amount)
+        unit_name = "мин."
+    elif unit == "h":
+        delta = timedelta(hours=amount)
+        unit_name = "ч."
+    else:
+        delta = timedelta(days=amount)
+        unit_name = "дн."
+
+    remind_time = (datetime.now() + delta).strftime("%Y-%m-%d %H:%M:%S")
+    reminder_id = await add_reminder_db(
+        message.from_user.id, reminder_text, remind_time
+    )
+    await message.answer(
+        f"✅ Напоминание #{reminder_id} сохранено.\\n"
+        f"Напомню через {amount} {unit_name}.\\n"
+        f"Текст: <i>{html.escape(reminder_text)}</i>",
+        parse_mode="HTML"
+    )
+
+
 @dp.message(Command("say"))
 async def cmd_say(message: Message, state: FSMContext):
     text = message.text.partition(" ")[2].strip()
@@ -1099,6 +1201,8 @@ async def handle_text(message: Message):
 
 async def main():
     await init_db()
+    reminder_task = asyncio.create_task(reminder_worker())
+    log.info("Reminder worker started")
     log.info("NOVA AI started")
     log.info("Text model: %s", TEXT_MODEL)
     log.info("Vision model: %s", VISION_MODEL)
@@ -1108,6 +1212,11 @@ async def main():
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        reminder_task.cancel()
+        try:
+            await reminder_task
+        except asyncio.CancelledError:
+            pass
         groq_client.close()
         await bot.session.close()
 
