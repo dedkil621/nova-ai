@@ -6,3 +6,4 @@ edge-tts>=7.0
 yt-dlp[default]>=2025.1.15
 ddgs>=9.0.0
 gTTS>=2.5.4
+pollinations>=4.5.1
