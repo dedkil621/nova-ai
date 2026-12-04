@@ -606,7 +606,7 @@ def download_video(url: str):
                 return filepath
         return None
     except Exception as e:
-        logging.error("Video download error: %s", e)
+        log.exception("Video download error: %s", e)
         return None
 
 
