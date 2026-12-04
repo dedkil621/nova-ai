@@ -4,3 +4,4 @@ groq>=0.11
 python-dotenv>=1.0
 edge-tts>=7.0
 yt-dlp[default]>=2025.1.15
+ddgs>=9.0.0
