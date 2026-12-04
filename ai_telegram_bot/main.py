@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import html
+import tempfile
+import pollinations
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -116,6 +118,10 @@ class SettingsState(StatesGroup):
 
 class WebSearchState(StatesGroup):
     waiting_for_query = State()
+
+
+class ImageGenState(StatesGroup):
+    waiting_for_prompt = State()
 
 
 voice_mode_enabled = {}
@@ -782,6 +788,39 @@ def download_video(url: str):
         return None
 
 
+def generate_image(prompt: str):
+    """Создаёт изображение через Pollinations и возвращает путь к PNG."""
+    filepath = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="nova_image_", suffix=".png", delete=False
+        ) as temp:
+            filepath = temp.name
+
+        image_model = pollinations.Image(
+            model="flux",
+            width=1024,
+            height=1024,
+            nologo=True,
+            private=True,
+            safe=True,
+        )
+        generated = image_model(prompt)
+        generated.save(file=filepath)
+
+        if not os.path.exists(filepath) or os.path.getsize(filepath) == 0:
+            raise RuntimeError("Сервис вернул пустое изображение")
+        return filepath
+    except Exception:
+        log.exception("Image generation failed")
+        if filepath and os.path.exists(filepath):
+            try:
+                os.remove(filepath)
+            except OSError:
+                pass
+        return None
+
+
 def main_menu_kb():
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="ИИ и Общение", callback_data="menu_ai"))
@@ -1131,6 +1170,7 @@ async def cb_menu_tools(call: CallbackQuery):
         InlineKeyboardButton(text="🧪 Скачать видео (БЕТА)", callback_data="video_download_prompt"),
     )
     b.row(InlineKeyboardButton(text="🌐 Поиск в интернете", callback_data="web_search_prompt"))
+    b.row(InlineKeyboardButton(text="🎨 Сгенерировать картинку", callback_data="image_gen_prompt"))
     b.row(
         InlineKeyboardButton(text="Погода (скоро)", callback_data="none"),
         InlineKeyboardButton(text="Напоминание", callback_data="none"),
@@ -1253,6 +1293,56 @@ async def perform_web_search(message: Message, query: str):
 async def process_web_search(message: Message, state: FSMContext):
     await state.clear()
     await perform_web_search(message, message.text)
+
+
+@dp.callback_query(F.data == "image_gen_prompt")
+async def cb_image_gen(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(ImageGenState.waiting_for_prompt)
+    await call.message.answer(
+        "🎨 Опиши изображение, которое нужно создать.\n\n"
+        "Например: уютный зимний двор вечером, падает снег, "
+        "свет фонарей отражается на снегу."
+    )
+
+
+@dp.message(ImageGenState.waiting_for_prompt, F.text)
+async def process_image_gen(message: Message, state: FSMContext):
+    prompt = (message.text or "").strip()
+    if not prompt or len(prompt) > 1000:
+        await message.answer("Описание должно быть от 1 до 1000 символов. Попробуй ещё раз.")
+        return
+
+    await state.clear()
+    status = await message.answer("🎨 Создаю изображение. Это может занять немного времени...")
+    await bot.send_chat_action(chat_id=message.chat.id, action="upload_photo")
+    filepath = await asyncio.to_thread(generate_image, prompt)
+
+    try:
+        await status.delete()
+    except Exception:
+        pass
+
+    if not filepath or not os.path.exists(filepath):
+        await message.answer(
+            "Не удалось создать изображение. Попробуй другое описание или повтори позже."
+        )
+        return
+
+    try:
+        await message.answer_photo(
+            photo=FSInputFile(filepath),
+            caption="🎨 Готово!\n" + prompt[:900]
+        )
+    except Exception:
+        log.exception("Could not send generated image")
+        await message.answer("Изображение создано, но Telegram не смог его отправить.")
+    finally:
+        try:
+            if os.path.exists(filepath):
+                os.remove(filepath)
+        except OSError:
+            log.warning("Could not remove generated image: %s", filepath)
 
 
 @dp.callback_query(F.data == "music_search_prompt")
