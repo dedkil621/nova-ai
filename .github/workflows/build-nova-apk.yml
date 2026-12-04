@@ -8,7 +8,7 @@ on:
       - ".github/workflows/build-nova-apk.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -59,3 +59,13 @@ jobs:
           path: nova-mobile/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish direct APK download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nova-build-${{ github.run_number }}
+          name: NOVA AI Android build ${{ github.run_number }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          files: nova-mobile/android/app/build/outputs/apk/debug/app-debug.apk
