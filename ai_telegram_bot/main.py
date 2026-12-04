@@ -612,29 +612,9 @@ def download_video(url: str):
 
 def main_menu_kb():
     b = InlineKeyboardBuilder()
-    b.row(
-        InlineKeyboardButton(text="Очистить историю", callback_data="clear_history"),
-        InlineKeyboardButton(text="Поддержка", callback_data="support")
-    )
-    b.row(
-        InlineKeyboardButton(text="🎵 Поиск музыки", callback_data="music_search_prompt")
-    )
-    b.row(
-        InlineKeyboardButton(text="📄 Распознать текст", callback_data="ocr_prompt")
-    )
-    b.row(
-        InlineKeyboardButton(text="📥 Скачать видео", callback_data="video_download_prompt")
-    )
-    b.row(
-        InlineKeyboardButton(text="Характер", callback_data="persona_menu"),
-        InlineKeyboardButton(text="Статистика", callback_data="stats")
-    )
-    b.row(
-        InlineKeyboardButton(text="Аудио из текста", callback_data="say_prompt"),
-        InlineKeyboardButton(text="О боте", callback_data="about")
-    )
-    b.row(InlineKeyboardButton(text="👨‍💻 О разработчике", callback_data="creator_info"))
-    b.row(InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings_menu"))
+    b.row(InlineKeyboardButton(text="ИИ и Общение", callback_data="menu_ai"))
+    b.row(InlineKeyboardButton(text="Инструменты", callback_data="menu_tools"))
+    b.row(InlineKeyboardButton(text="Настройки и Инфо", callback_data="menu_settings"))
     return b.as_markup()
 
 
@@ -927,6 +907,52 @@ async def cb_toggle_voice_mode(call: CallbackQuery, state: FSMContext):
     user_id = call.from_user.id
     voice_mode_enabled[user_id] = not voice_mode_enabled.get(user_id, False)
     await cb_settings_menu(call, state)
+
+
+@dp.callback_query(F.data == "menu_ai")
+async def cb_menu_ai(call: CallbackQuery):
+    await call.answer()
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Выбрать характер", callback_data="persona_menu"),
+        InlineKeyboardButton(text="Озвучить текст", callback_data="say_prompt"),
+    )
+    b.row(InlineKeyboardButton(text="Распознать текст с фото", callback_data="ocr_prompt"))
+    b.row(InlineKeyboardButton(text="Назад", callback_data="back_to_main"))
+    await call.message.edit_text("ИИ и Общение\\nВыбери действие:", reply_markup=b.as_markup())
+
+
+@dp.callback_query(F.data == "menu_tools")
+async def cb_menu_tools(call: CallbackQuery):
+    await call.answer()
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Найти музыку", callback_data="music_search_prompt"),
+        InlineKeyboardButton(text="🧪 Скачать видео (БЕТА)", callback_data="video_download_prompt"),
+    )
+    b.row(
+        InlineKeyboardButton(text="Погода (скоро)", callback_data="none"),
+        InlineKeyboardButton(text="Напоминание", callback_data="none"),
+    )
+    b.row(InlineKeyboardButton(text="Назад", callback_data="back_to_main"))
+    await call.message.edit_text("Инструменты\\nВыбери действие:", reply_markup=b.as_markup())
+
+
+@dp.callback_query(F.data == "menu_settings")
+async def cb_menu_settings(call: CallbackQuery):
+    await call.answer()
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Голосовой режим", callback_data="settings_menu"),
+        InlineKeyboardButton(text="Статистика", callback_data="stats"),
+    )
+    b.row(
+        InlineKeyboardButton(text="О разработчике", callback_data="creator_info"),
+        InlineKeyboardButton(text="Поддержка", callback_data="support"),
+    )
+    b.row(InlineKeyboardButton(text="Очистить историю", callback_data="clear_history"))
+    b.row(InlineKeyboardButton(text="Назад", callback_data="back_to_main"))
+    await call.message.edit_text("Настройки и Инфо\\nВыбери действие:", reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data == "back_to_main")
