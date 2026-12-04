@@ -252,6 +252,9 @@ def main_menu_kb():
         InlineKeyboardButton(text="Поддержка", callback_data="support")
     )
     b.row(
+        InlineKeyboardButton(text="🎵 Поиск музыки", callback_data="music_search_prompt")
+    )
+    b.row(
         InlineKeyboardButton(text="Характер", callback_data="persona_menu"),
         InlineKeyboardButton(text="Статистика", callback_data="stats")
     )
@@ -457,6 +460,14 @@ async def cb_clear(call: CallbackQuery):
     await clear_history_db(call.from_user.id)
     await call.answer("История очищена.")
     await call.message.answer("Память диалога сброшена.")
+
+
+@dp.callback_query(F.data == "music_search_prompt")
+async def cb_music_search_prompt(call: CallbackQuery):
+    await call.answer()
+    await call.message.answer(
+        "🎵 Раздел поиска музыки добавлен. Подключение музыкального каталога ещё не настроено."
+    )
 
 
 @dp.callback_query(F.data == "about")
