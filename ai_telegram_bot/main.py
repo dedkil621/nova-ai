@@ -291,16 +291,18 @@ async def send_long(message: Message, text):
 
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
-    p = await get_user_persona(message.from_user.id)
     await message.answer(
-        f"Привет, {message.from_user.first_name}! Я NOVA AI ✨\n\n"
-        "Умею общаться с ИИ, анализировать фото и превью видео, "
-        "распознавать голосовые и озвучивать текст.\n"
-        f"Текущий характер: {PERSONAS[p]['name']}.\n"
-        "Команды: /help, /clear, /stats, /export, /app, /say, /persona.",
-        reply_markup=main_menu_kb()
+        "Привет! Я NOVA, голосовой помощник.\n\n"
+        "Команды:\n"
+        "/help — помощь\n"
+        "/clear — очистить историю\n"
+        "/say — озвучить текст\n"
+        "/persona — выбрать характер\n"
+        "/stats — статистика\n"
+        "/export — скачать историю\n"
+        "/app — мини-приложение\n"
+        "/about — о боте"
     )
-    await message.answer("Клавиатура активирована.", reply_markup=reply_menu_kb())
 
 
 @dp.message(Command("help"))
