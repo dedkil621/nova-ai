@@ -702,7 +702,6 @@ async def cb_settings_menu(call: CallbackQuery, state: FSMContext):
 async def cb_toggle_voice_mode(call: CallbackQuery, state: FSMContext):
     user_id = call.from_user.id
     voice_mode_enabled[user_id] = not voice_mode_enabled.get(user_id, False)
-    await call.answer("Голосовой режим включён." if voice_mode_enabled[user_id] else "Голосовой режим выключен.")
     await cb_settings_menu(call, state)
 
 
