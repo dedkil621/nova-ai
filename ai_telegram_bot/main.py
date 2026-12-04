@@ -258,72 +258,181 @@ def _archive_json(url):
         return json.loads(response.read().decode("utf-8"))
 
 
-def search_legal_music(query):
-    """Ищет аудио в Internet Archive только с разрешающими лицензиями CC."""
-    import urllib.parse
+MUSIC_DOWNLOADS = {}
 
-    safe_query = urllib.parse.quote(query)
-    license_filter = (
-        '(licenseurl:"https://creativecommons.org/publicdomain/zero/1.0/" '
-        'OR licenseurl:"https://creativecommons.org/licenses/by/4.0/" '
-        'OR licenseurl:"https://creativecommons.org/licenses/by-sa/4.0/")'
-    )
-    q = f'mediatype:audio AND {license_filter} AND (title:({query}) OR creator:({query}))'
-    params = urllib.parse.urlencode({
-        "q": q,
-        "fl[]": ["identifier", "title", "creator", "licenseurl"],
-        "rows": 8,
-        "page": 1,
-        "output": "json",
+ALLOWED_MUSIC_LICENSES = {
+    "https://creativecommons.org/publicdomain/zero/1.0/",
+    "https://creativecommons.org/licenses/by/4.0/",
+    "https://creativecommons.org/licenses/by-sa/4.0/",
+    "https://creativecommons.org/licenses/by/3.0/",
+    "https://creativecommons.org/licenses/by-sa/3.0/",
+}
+
+
+def _music_get_json(url):
+    request = Request(url, headers={"User-Agent": "NOVA-AI/1.0 (Telegram music search bot)"})
+    with urlopen(request, timeout=25) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _commons_license_ok(ext):
+    license_url = (ext.get("LicenseUrl", {}) or {}).get("value", "").strip()
+    short_name = (ext.get("LicenseShortName", {}) or {}).get("value", "").lower()
+    return license_url in ALLOWED_MUSIC_LICENSES or "public domain" in short_name or short_name in {
+        "cc0", "cc by 4.0", "cc by-sa 4.0", "cc by 3.0", "cc by-sa 3.0"
+    }
+
+
+def _search_internet_archive(query):
+    import re
+    clean = re.sub(r'[^\\w\\s-]', ' ', query).strip()
+    phrase = '"' + clean.replace('"', '') + '"'
+    q = f'mediatype:audio AND (title:{phrase} OR creator:{phrase})'
+    params = urlencode({
+        "q": q, "fl[]": ["identifier", "title", "creator"],
+        "rows": 15, "page": 1, "output": "json",
     }, doseq=True)
-    data = _archive_json("https://archive.org/advancedsearch.php?" + params)
-    docs = data.get("response", {}).get("docs", [])
-    allowed = {
-        "https://creativecommons.org/publicdomain/zero/1.0/",
-        "https://creativecommons.org/licenses/by/4.0/",
-        "https://creativecommons.org/licenses/by-sa/4.0/",
-    }
-    return [
-        d for d in docs
-        if d.get("identifier")
-        and len(d["identifier"]) <= 48
-        and d.get("licenseurl") in allowed
-    ]
+    data = _music_get_json("https://archive.org/advancedsearch.php?" + params)
+    results = []
+    for doc in data.get("response", {}).get("docs", []):
+        identifier = doc.get("identifier", "")
+        if not identifier or len(identifier) > 48:
+            continue
+        try:
+            meta = _music_get_json("https://archive.org/metadata/" + quote(identifier, safe=""))
+            metadata = meta.get("metadata", {})
+            if metadata.get("licenseurl") not in ALLOWED_MUSIC_LICENSES:
+                continue
+            candidates = [
+                f for f in meta.get("files", [])
+                if str(f.get("name", "")).lower().endswith((".mp3", ".m4a", ".ogg", ".flac", ".wav"))
+                and str(f.get("size", "0")).isdigit()
+                and 0 < int(f.get("size", "0")) <= 20 * 1024 * 1024
+                and not f.get("private")
+            ]
+            if candidates:
+                item = dict(doc)
+                item.update({
+                    "source": "Internet Archive", "source_type": "ia",
+                    "download_id": identifier, "filename": candidates[0]["name"],
+                    "license": "Creative Commons / Public Domain",
+                })
+                results.append(item)
+        except Exception:
+            log.exception("Internet Archive item check failed: %s", identifier)
+    return results
 
 
-def download_legal_track(identifier):
-    """Скачивает MP3 только из карточки с разрешённой CC-лицензией."""
-    meta = _archive_json("https://archive.org/metadata/" + quote(identifier, safe=""))
-    metadata = meta.get("metadata", {})
-    allowed = {
-        "https://creativecommons.org/publicdomain/zero/1.0/",
-        "https://creativecommons.org/licenses/by/4.0/",
-        "https://creativecommons.org/licenses/by-sa/4.0/",
-    }
-    if metadata.get("licenseurl") not in allowed:
-        raise ValueError("У этого аудио нет подходящей лицензии.")
-    files = meta.get("files", [])
-    candidates = [
-        f for f in files
-        if str(f.get("name", "")).lower().endswith(".mp3")
-        and str(f.get("size", "0")).isdigit()
-        and int(f.get("size", "0")) <= 20 * 1024 * 1024
-        and not f.get("private")
-    ]
-    if not candidates:
-        raise ValueError("Для этого трека не найден MP3 до 20 МБ.")
-    chosen = candidates[0]
-    file_url = (
-        "https://archive.org/download/" + quote(identifier, safe="")
-        + "/" + quote(chosen["name"], safe="/")
-    )
+def _search_wikimedia_commons(query):
+    params = urlencode({
+        "action": "query", "list": "search", "srsearch": query,
+        "srnamespace": 6, "srlimit": 20, "format": "json",
+    })
+    data = _music_get_json("https://commons.wikimedia.org/w/api.php?" + params)
+    pages = data.get("query", {}).get("search", [])
+    if not pages:
+        return []
+    titles = "|".join(page["title"] for page in pages)
+    info_params = urlencode({
+        "action": "query", "titles": titles, "prop": "imageinfo",
+        "iiprop": "url|size|mime|extmetadata", "format": "json",
+    })
+    info = _music_get_json("https://commons.wikimedia.org/w/api.php?" + info_params)
+    results = []
+    for page in info.get("query", {}).get("pages", {}).values():
+        infos = page.get("imageinfo", [])
+        if not infos:
+            continue
+        file_info = infos[0]
+        ext = file_info.get("extmetadata", {}) or {}
+        file_url = file_info.get("url", "")
+        filename = page.get("title", "").replace("File:", "")
+        if not file_url.lower().split("?", 1)[0].endswith((".mp3", ".m4a", ".ogg", ".flac", ".wav")):
+            continue
+        if not _commons_license_ok(ext):
+            continue
+        size = int(file_info.get("size", 0) or 0)
+        if not size or size > 20 * 1024 * 1024:
+            continue
+        artist = (ext.get("Artist", {}) or {}).get("value", "Автор не указан")
+        artist = re.sub("<[^>]+>", "", str(artist))[:100]
+        results.append({
+            "title": filename[:180], "creator": artist or "Автор не указан",
+            "source": "Wikimedia Commons", "source_type": "commons",
+            "download_id": file_url, "filename": filename,
+            "license": (ext.get("LicenseShortName", {}) or {}).get("value", "CC / Public Domain"),
+        })
+    return results
+
+
+def search_legal_music(query):
+    """Ищет разрешённые для распространения аудиофайлы в нескольких каталогах."""
+    import hashlib
+    global MUSIC_DOWNLOADS
+    MUSIC_DOWNLOADS = {}
+    results = []
+    for searcher in (_search_internet_archive, _search_wikimedia_commons):
+        try:
+            results.extend(searcher(query))
+        except Exception:
+            log.exception("Music catalog search failed: %s", searcher.__name__)
+    unique = []
+    seen = set()
+    for item in results:
+        key = (item["source_type"], item["download_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        token = hashlib.sha1((key[0] + "|" + key[1]).encode("utf-8")).hexdigest()[:12]
+        MUSIC_DOWNLOADS[token] = item
+        item["token"] = token
+        unique.append(item)
+    return unique[:12]
+
+
+def download_legal_track(item):
+    """Повторно проверяет лицензию и скачивает найденный аудиофайл."""
+    source = item.get("source_type")
+    if source == "ia":
+        identifier = item["download_id"]
+        meta = _music_get_json("https://archive.org/metadata/" + quote(identifier, safe=""))
+        metadata = meta.get("metadata", {})
+        if metadata.get("licenseurl") not in ALLOWED_MUSIC_LICENSES:
+            raise ValueError("У этого аудио нет подходящей лицензии.")
+        filename = item["filename"]
+        found = next((f for f in meta.get("files", []) if f.get("name") == filename), None)
+        if not found or not str(found.get("size", "0")).isdigit() or int(found.get("size", "0")) > 20 * 1024 * 1024:
+            raise ValueError("Файл слишком большой или недоступен.")
+        file_url = "https://archive.org/download/" + quote(identifier, safe="") + "/" + quote(filename, safe="/")
+        metadata_out = metadata
+    elif source == "commons":
+        file_url = item["download_id"]
+        filename = item["filename"]
+        params = urlencode({
+            "action": "query", "titles": "File:" + filename,
+            "prop": "imageinfo", "iiprop": "extmetadata", "format": "json",
+        })
+        check = _music_get_json("https://commons.wikimedia.org/w/api.php?" + params)
+        ext = {}
+        for page in check.get("query", {}).get("pages", {}).values():
+            infos = page.get("imageinfo", [])
+            if infos:
+                ext = infos[0].get("extmetadata", {}) or {}
+                break
+        if not _commons_license_ok(ext):
+            raise ValueError("Лицензия файла не подтверждена.")
+        metadata_out = {
+            "title": filename,
+            "creator": (ext.get("Artist", {}) or {}).get("value", "Автор не указан"),
+        }
+    else:
+        raise ValueError("Неизвестный источник.")
     request = Request(file_url, headers={"User-Agent": "NOVA-AI/1.0"})
     with urlopen(request, timeout=45) as response:
         audio = response.read(20 * 1024 * 1024 + 1)
-    if len(audio) > 20 * 1024 * 1024:
-        raise ValueError("Файл слишком большой для отправки ботом.")
-    return audio, chosen["name"], metadata
-
+    if not audio or len(audio) > 20 * 1024 * 1024:
+        raise ValueError("Файл пустой или слишком большой.")
+    return audio, filename, metadata_out
 
 def main_menu_kb():
     b = InlineKeyboardBuilder()
@@ -558,55 +667,55 @@ async def music_search_query(message: Message, state: FSMContext):
         await message.answer("Запрос должен быть от 1 до 120 символов.")
         return
     await state.clear()
-    status = await message.answer("🔎 Ищу разрешённую для скачивания музыку...")
+    status = await message.answer("🔎 Ищу сразу в нескольких музыкальных каталогах...")
     try:
         results = await asyncio.to_thread(search_legal_music, query)
     except Exception:
-        log.exception("Legal music search failed")
+        log.exception("Music search failed")
         results = []
     try:
         await status.delete()
     except Exception:
         pass
     if not results:
-        await message.answer(
-            "Ничего не нашёл с подходящей лицензией. Попробуй другое название или исполнителя."
-        )
+        await message.answer("Не нашёл подходящих аудиофайлов в подключённых каталогах. Попробуй другое написание.")
         return
-    for item in results[:8]:
-        title = str(item.get("title") or item["identifier"])[:180]
+    await message.answer(f"Нашёл вариантов: {len(results)}. Доступны файлы с разрешённой лицензией.")
+    for item in results:
+        title = str(item.get("title") or "Без названия")[:180]
         creator = str(item.get("creator") or "Автор не указан")[:100]
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(
-                text="⬇️ Скачать MP3",
-                callback_data="music_dl:" + item["identifier"][:48]
-            )
+            InlineKeyboardButton(text="⬇️ Скачать аудио", callback_data="music_dl:" + item["token"])
         ]])
         await message.answer(
-            f"🎵 {title}\n👤 {creator}\nЛицензия: Creative Commons / Public Domain",
+            f"🎵 {title}\n👤 {creator}\n📚 {item['source']}\nЛицензия: {item['license']}",
             reply_markup=keyboard
         )
 
 
 @dp.callback_query(F.data.startswith("music_dl:"))
 async def cb_music_download(call: CallbackQuery):
-    await call.answer("Готовлю MP3...")
-    identifier = call.data.split(":", 1)[1]
-    status = await call.message.answer("⬇️ Загружаю разрешённый MP3...")
+    await call.answer("Готовлю аудио...")
+    token = call.data.split(":", 1)[1]
+    item = MUSIC_DOWNLOADS.get(token)
+    if not item:
+        await call.message.answer("Эта выдача устарела. Запусти поиск ещё раз.")
+        return
+    status = await call.message.answer("⬇️ Загружаю аудиофайл...")
     try:
-        audio, filename, metadata = await asyncio.to_thread(
-            download_legal_track, identifier
-        )
-        title = str(metadata.get("title") or filename)[:180]
-        creator = str(metadata.get("creator") or "Автор не указан")[:100]
-        caption = f"{title}\nАвтор: {creator}\nИсточник: Internet Archive"
-        await call.message.answer_audio(
-            BufferedInputFile(audio, filename=Path(filename).name),
-            caption=caption[:1024]
-        )
+        audio, filename, metadata = await asyncio.to_thread(download_legal_track, item)
+        title = str(metadata.get("title") or item.get("title") or filename)[:180]
+        creator = str(metadata.get("creator") or item.get("creator") or "Автор не указан")[:100]
+        creator = re.sub("<[^>]+>", "", str(creator))
+        caption = f"{title}\nАвтор: {creator}\nИсточник: {item['source']}\nЛицензия: {item['license']}"
+        upload = BufferedInputFile(audio, filename=Path(filename).name)
+        if Path(filename).suffix.lower() in {".mp3", ".m4a"}:
+            await call.message.answer_audio(upload, caption=caption[:1024])
+        else:
+            await call.message.answer_document(upload, caption=caption[:1024])
     except Exception as exc:
-        log.exception("Legal music download failed")
-        await call.message.answer("Не удалось скачать этот файл: " + str(exc)[:250])
+        log.exception("Music download failed")
+        await call.message.answer("Не удалось скачать файл: " + str(exc)[:250])
     finally:
         try:
             await status.delete()
