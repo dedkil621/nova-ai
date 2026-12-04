@@ -6,6 +6,8 @@ import logging
 import os
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
 
 import aiosqlite
 from aiogram import Bot, Dispatcher, F
@@ -71,6 +73,10 @@ class AdminReply(StatesGroup):
 
 class SayText(StatesGroup):
     waiting_for_text = State()
+
+
+class MusicSearch(StatesGroup):
+    waiting_for_query = State()
 
 
 async def init_db():
@@ -243,6 +249,75 @@ def generate_speech(text):
     except Exception as exc:
         log.exception("TTS request failed: %s", exc)
         return b""
+
+
+
+def _archive_json(url):
+    request = Request(url, headers={"User-Agent": "NOVA-AI/1.0"})
+    with urlopen(request, timeout=20) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def search_legal_music(query):
+    """Ищет аудио в Internet Archive только с разрешающими лицензиями CC."""
+    import urllib.parse
+
+    safe_query = urllib.parse.quote(query)
+    license_filter = (
+        '(licenseurl:"https://creativecommons.org/publicdomain/zero/1.0/" '
+        'OR licenseurl:"https://creativecommons.org/licenses/by/4.0/" '
+        'OR licenseurl:"https://creativecommons.org/licenses/by-sa/4.0/")'
+    )
+    q = f'mediatype:audio AND {license_filter} AND (title:({query}) OR creator:({query}))'
+    params = urllib.parse.urlencode({
+        "q": q,
+        "fl[]": ["identifier", "title", "creator", "licenseurl"],
+        "rows": 8,
+        "page": 1,
+        "output": "json",
+    }, doseq=True)
+    data = _archive_json("https://archive.org/advancedsearch.php?" + params)
+    docs = data.get("response", {}).get("docs", [])
+    allowed = {
+        "https://creativecommons.org/publicdomain/zero/1.0/",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://creativecommons.org/licenses/by-sa/4.0/",
+    }
+    return [d for d in docs if d.get("identifier") and d.get("licenseurl") in allowed]
+
+
+def download_legal_track(identifier):
+    """Скачивает MP3 только из карточки с разрешённой CC-лицензией."""
+    meta = _archive_json("https://archive.org/metadata/" + quote(identifier, safe=""))
+    metadata = meta.get("metadata", {})
+    allowed = {
+        "https://creativecommons.org/publicdomain/zero/1.0/",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://creativecommons.org/licenses/by-sa/4.0/",
+    }
+    if metadata.get("licenseurl") not in allowed:
+        raise ValueError("У этого аудио нет подходящей лицензии.")
+    files = meta.get("files", [])
+    candidates = [
+        f for f in files
+        if str(f.get("name", "")).lower().endswith(".mp3")
+        and str(f.get("size", "0")).isdigit()
+        and int(f.get("size", "0")) <= 20 * 1024 * 1024
+        and not f.get("private")
+    ]
+    if not candidates:
+        raise ValueError("Для этого трека не найден MP3 до 20 МБ.")
+    chosen = candidates[0]
+    file_url = (
+        "https://archive.org/download/" + quote(identifier, safe="")
+        + "/" + quote(chosen["name"], safe="/")
+    )
+    request = Request(file_url, headers={"User-Agent": "NOVA-AI/1.0"})
+    with urlopen(request, timeout=45) as response:
+        audio = response.read(20 * 1024 * 1024 + 1)
+    if len(audio) > 20 * 1024 * 1024:
+        raise ValueError("Файл слишком большой для отправки ботом.")
+    return audio, chosen["name"], metadata
 
 
 def main_menu_kb():
@@ -468,6 +543,78 @@ async def cb_music_search_prompt(call: CallbackQuery):
     await call.message.answer(
         "🎵 Раздел поиска музыки добавлен. Подключение музыкального каталога ещё не настроено."
     )
+
+
+@dp.callback_query(F.data == "music_search_prompt")
+async def cb_music_search_prompt(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(MusicSearch.waiting_for_query)
+    await call.message.answer(
+        "🎵 Напиши название трека или исполнителя. Ищу музыку, которую разрешено скачивать."
+    )
+
+
+@dp.message(MusicSearch.waiting_for_query, F.text)
+async def music_search_query(message: Message, state: FSMContext):
+    query = message.text.strip()
+    if not query or len(query) > 120:
+        await message.answer("Запрос должен быть от 1 до 120 символов.")
+        return
+    await state.clear()
+    status = await message.answer("🔎 Ищу разрешённую для скачивания музыку...")
+    try:
+        results = await asyncio.to_thread(search_legal_music, query)
+    except Exception:
+        log.exception("Legal music search failed")
+        results = []
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    if not results:
+        await message.answer(
+            "Ничего не нашёл с подходящей лицензией. Попробуй другое название или исполнителя."
+        )
+        return
+    for item in results[:8]:
+        title = str(item.get("title") or item["identifier"])[:180]
+        creator = str(item.get("creator") or "Автор не указан")[:100]
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="⬇️ Скачать MP3",
+                callback_data="music_dl:" + item["identifier"][:48]
+            )
+        ]])
+        await message.answer(
+            f"🎵 {title}\n👤 {creator}\nЛицензия: Creative Commons / Public Domain",
+            reply_markup=keyboard
+        )
+
+
+@dp.callback_query(F.data.startswith("music_dl:"))
+async def cb_music_download(call: CallbackQuery):
+    await call.answer("Готовлю MP3...")
+    identifier = call.data.split(":", 1)[1]
+    status = await call.message.answer("⬇️ Загружаю разрешённый MP3...")
+    try:
+        audio, filename, metadata = await asyncio.to_thread(
+            download_legal_track, identifier
+        )
+        title = str(metadata.get("title") or filename)[:180]
+        creator = str(metadata.get("creator") or "Автор не указан")[:100]
+        caption = f"{title}\nАвтор: {creator}\nИсточник: Internet Archive"
+        await call.message.answer_audio(
+            BufferedInputFile(audio, filename=Path(filename).name),
+            caption=caption[:1024]
+        )
+    except Exception as exc:
+        log.exception("Legal music download failed")
+        await call.message.answer("Не удалось скачать этот файл: " + str(exc)[:250])
+    finally:
+        try:
+            await status.delete()
+        except Exception:
+            pass
 
 
 @dp.callback_query(F.data == "about")
