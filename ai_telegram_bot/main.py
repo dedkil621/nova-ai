@@ -8,6 +8,7 @@ import re
 import html
 import tempfile
 import pollinations
+import requests
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -122,6 +123,11 @@ class WebSearchState(StatesGroup):
 
 class ImageGenState(StatesGroup):
     waiting_for_prompt = State()
+
+
+class PlaceSearch(StatesGroup):
+    waiting_for_city = State()
+    waiting_for_query = State()
 
 
 voice_mode_enabled = {}
@@ -788,6 +794,60 @@ def download_video(url: str):
         return None
 
 
+GIS_API_KEY = os.getenv("GIS_API_KEY", "").strip()
+
+
+def search_places_2gis(city: str, query: str, limit: int = 5):
+    """Ищет места в указанном городе через официальный каталог 2ГИС."""
+    if not GIS_API_KEY:
+        log.error("GIS_API_KEY is missing")
+        return None
+
+    city = (city or "").strip()
+    query = (query or "").strip()
+    if not city or not query:
+        return None
+
+    try:
+        response = requests.get(
+            "https://catalog.api.2gis.com/3.0/items",
+            params={
+                "q": f"{city} {query}",
+                "key": GIS_API_KEY,
+                "page_size": max(1, min(int(limit), 10)),
+                "fields": "items.point,items.address,items.rubrics,items.reviews",
+                "sort": "rating",
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+        data = response.json()
+        items = data.get("result", {}).get("items", [])
+        if not items:
+            return None
+
+        results = []
+        for place in items:
+            name = place.get("name") or "Без названия"
+            address = place.get("address_name") or "Адрес не указан"
+            reviews = place.get("reviews") or {}
+            rating = reviews.get("general_rating")
+            rating_text = f"{rating}/5" if rating is not None else "Нет рейтинга"
+            results.append(
+                f"📍 {name}\n   Адрес: {address}\n   Рейтинг: {rating_text}"
+            )
+        return "\n\n".join(results)
+    except requests.RequestException as exc:
+        log.error("2GIS request failed: %s", exc)
+        return None
+    except (ValueError, TypeError, KeyError) as exc:
+        log.error("2GIS response parsing failed: %s", exc)
+        return None
+    except Exception:
+        log.exception("Unexpected 2GIS search error")
+        return None
+
+
 def generate_image(prompt: str):
     """Создаёт изображение через Pollinations и возвращает путь к PNG."""
     filepath = None
@@ -1171,6 +1231,7 @@ async def cb_menu_tools(call: CallbackQuery):
     )
     b.row(InlineKeyboardButton(text="🌐 Поиск в интернете", callback_data="web_search_prompt"))
     b.row(InlineKeyboardButton(text="🎨 Сгенерировать картинку", callback_data="image_gen_prompt"))
+    b.row(InlineKeyboardButton(text="📍 Куда сходить", callback_data="place_search_start"))
     b.row(
         InlineKeyboardButton(text="Погода (скоро)", callback_data="none"),
         InlineKeyboardButton(text="Напоминание", callback_data="none"),
@@ -1293,6 +1354,61 @@ async def perform_web_search(message: Message, query: str):
 async def process_web_search(message: Message, state: FSMContext):
     await state.clear()
     await perform_web_search(message, message.text)
+
+
+@dp.callback_query(F.data == "place_search_start")
+async def cb_place_search_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(PlaceSearch.waiting_for_city)
+    await call.message.answer("📍 В каком городе ищем? Например: Томск")
+
+
+@dp.message(PlaceSearch.waiting_for_city, F.text)
+async def process_place_city(message: Message, state: FSMContext):
+    city = (message.text or "").strip()
+    if not city or len(city) > 100:
+        await message.answer("Напиши название города (до 100 символов).")
+        return
+    await state.update_data(city=city)
+    await state.set_state(PlaceSearch.waiting_for_query)
+    await message.answer(
+        f"Город: {city}. Что ищем? Например: кафе, парки, кино или рестораны."
+    )
+
+
+@dp.message(PlaceSearch.waiting_for_query, F.text)
+async def process_place_query(message: Message, state: FSMContext):
+    query = (message.text or "").strip()
+    if not query or len(query) > 120:
+        await message.answer("Запрос должен быть от 1 до 120 символов.")
+        return
+
+    data = await state.get_data()
+    city = (data.get("city") or "").strip()
+    await state.clear()
+
+    if not GIS_API_KEY:
+        await message.answer(
+            "Поиск 2ГИС пока не настроен: добавь GIS_API_KEY в переменные окружения Railway."
+        )
+        return
+
+    thinking = await message.answer("🔎 Ищу места в 2ГИС...")
+    result = await asyncio.to_thread(search_places_2gis, city, query, 5)
+    try:
+        await thinking.delete()
+    except Exception:
+        pass
+
+    if result:
+        await message.answer(
+            f"Нашёл в {city} по запросу «{query}»:\n\n{result}"
+        )
+    else:
+        await message.answer(
+            "Не нашёл места или 2ГИС временно недоступен. "
+            "Проверь ключ API или попробуй изменить запрос."
+        )
 
 
 @dp.callback_query(F.data == "image_gen_prompt")
