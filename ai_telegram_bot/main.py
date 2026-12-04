@@ -167,7 +167,7 @@ async def reminder_worker():
                 try:
                     await bot.send_message(
                         user_id,
-                        "⏰ <b>Напоминание!</b>\\n\\n" + html.escape(reminder_text),
+                        "⏰ <b>Напоминание!</b>\n\n" + html.escape(reminder_text),
                         parse_mode="HTML"
                     )
                     await delete_reminder_db(reminder_id)
@@ -700,13 +700,13 @@ async def cmd_export(message: Message):
 async def cmd_remind(message: Message):
     # Формат: /remind 15m Выпить воды
     raw_text = message.text or ""
-    args = re.sub(r"^/remind(?:@\\w+)?", "", raw_text, count=1).strip()
-    match = re.fullmatch(r"(\\d+)([mhd])\\s+(.+)", args, flags=re.IGNORECASE)
+    args = re.sub(r"^/remind(?:@\w+)?", "", raw_text, count=1).strip()
+    match = re.fullmatch(r"(\d+)([mhd])\s+(.+)", args, flags=re.IGNORECASE)
     if not match:
         await message.answer(
-            "Неверный формат. Примеры:\\n"
-            "/remind 15m Выпить чай — через 15 минут\\n"
-            "/remind 2h Позвонить маме — через 2 часа\\n"
+            "Неверный формат. Примеры:\n"
+            "/remind 15m Выпить чай — через 15 минут\n"
+            "/remind 2h Позвонить маме — через 2 часа\n"
             "/remind 1d Купить хлеб — через 1 день"
         )
         return
