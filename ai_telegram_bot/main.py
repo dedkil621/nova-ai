@@ -17,7 +17,7 @@ log = logging.getLogger("nova-ai")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 ADMIN_ID = os.getenv("ADMIN_ID", "").strip()
-MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is missing in Railway Variables")
