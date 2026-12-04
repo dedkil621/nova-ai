@@ -1,0 +1,57 @@
+name: Build NOVA Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "nova-mobile/**"
+      - ".github/workflows/build-nova-apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: nova-mobile/package-lock.json
+
+      - name: Install dependencies
+        working-directory: nova-mobile
+        run: npm install
+
+      - name: Add Android platform
+        working-directory: nova-mobile
+        run: npx cap add android
+
+      - name: Sync web app
+        working-directory: nova-mobile
+        run: npx cap sync android
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build debug APK
+        working-directory: nova-mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOVA-AI-debug-APK
+          path: nova-mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
