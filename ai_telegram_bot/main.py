@@ -8,7 +8,7 @@ import re
 import html
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 import aiosqlite
@@ -19,11 +19,12 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
     Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, BufferedInputFile
+    ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, BufferedInputFile, FSInputFile
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from groq import Groq
 import edge_tts
+import yt_dlp
 
 logging.basicConfig(
     level=logging.INFO,
@@ -68,6 +69,8 @@ if not GROQ_API_KEY:
     raise RuntimeError("GROQ_API_KEY is missing in Railway Variables")
 
 DB_PATH = os.getenv("DB_PATH", "bot.db")
+VIDEO_TEMP_DIR = "video_temp"
+os.makedirs(VIDEO_TEMP_DIR, exist_ok=True)
 MAX_HISTORY = 20
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
@@ -100,6 +103,10 @@ class MusicSearch(StatesGroup):
 
 class OCRState(StatesGroup):
     waiting_for_photo = State()
+
+
+class VideoState(StatesGroup):
+    waiting_for_url = State()
 
 
 class SettingsState(StatesGroup):
@@ -558,6 +565,51 @@ def download_legal_track(item):
         raise ValueError("Файл пустой или слишком большой.")
     return audio, filename, metadata_out
 
+def download_video(url: str):
+    """Скачивает общедоступное видео с поддерживаемой платформы."""
+    allowed_domains = (
+        "youtube.com", "youtu.be", "tiktok.com", "instagram.com",
+        "facebook.com", "fb.watch", "twitter.com", "x.com",
+        "vimeo.com", "twitch.tv"
+    )
+    try:
+        parsed = urlsplit(url.strip())
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if parsed.scheme not in ("http", "https") or not host:
+            raise ValueError("Нужна корректная ссылка http:// или https://")
+        if not any(host == domain or host.endswith("." + domain) for domain in allowed_domains):
+            raise ValueError("Эта видеоплатформа пока не поддерживается.")
+        
+        ydl_opts = {
+            # Берём готовый MP4, если он доступен; иначе лучший доступный файл.
+            # Объединение дорожек не требуется, поэтому ffmpeg не обязателен.
+            "format": "best[ext=mp4]/best",
+            "outtmpl": os.path.join(VIDEO_TEMP_DIR, "%(id)s.%(ext)s"),
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "max_filesize": 48 * 1024 * 1024,
+            "socket_timeout": 30,
+            "retries": 2,
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            filepath = ydl.prepare_filename(info)
+            if not os.path.exists(filepath):
+                downloads = info.get("requested_downloads") or []
+                if downloads:
+                    filepath = downloads[0].get("filepath") or downloads[0].get("filename") or filepath
+            if os.path.exists(filepath):
+                if os.path.getsize(filepath) > 48 * 1024 * 1024:
+                    os.remove(filepath)
+                    raise ValueError("Видео больше 48 МБ.")
+                return filepath
+        return None
+    except Exception as e:
+        logging.error("Video download error: %s", e)
+        return None
+
+
 def main_menu_kb():
     b = InlineKeyboardBuilder()
     b.row(
@@ -569,6 +621,9 @@ def main_menu_kb():
     )
     b.row(
         InlineKeyboardButton(text="📄 Распознать текст", callback_data="ocr_prompt")
+    )
+    b.row(
+        InlineKeyboardButton(text="📥 Скачать видео", callback_data="video_download_prompt")
     )
     b.row(
         InlineKeyboardButton(text="Характер", callback_data="persona_menu"),
@@ -929,6 +984,68 @@ async def cb_ocr_prompt(call: CallbackQuery, state: FSMContext):
     await call.message.answer(
         "Отправь фото или скриншот, и я извлеку из него текст."
     )
+
+
+@dp.callback_query(F.data == "video_download_prompt")
+async def cb_video_prompt(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(VideoState.waiting_for_url)
+    await call.message.answer(
+        "Отправь публичную ссылку на видео с YouTube, TikTok, Reels, Shorts и других поддерживаемых платформ. "
+        "Скачивай только видео, на которые у тебя есть права или разрешение."
+    )
+
+
+@dp.message(VideoState.waiting_for_url, F.text)
+async def process_video_download(message: Message, state: FSMContext):
+    url = (message.text or "").strip()
+    if not url.startswith(("http://", "https://")) or len(url) > 2048:
+        await message.answer("Отправь корректную ссылку, начинающуюся с http:// или https://")
+        return
+
+    await state.clear()
+    status = await message.answer("📥 Скачиваю видео...")
+    await bot.send_chat_action(chat_id=message.chat.id, action="upload_video")
+    filepath = await asyncio.to_thread(download_video, url)
+
+    try:
+        await status.delete()
+    except Exception:
+        pass
+
+    if not filepath or not os.path.exists(filepath):
+        await message.answer(
+            "Не удалось скачать видео. Возможно, ссылка закрытая, платформа не поддерживается "
+            "или файл слишком большой."
+        )
+        return
+
+    try:
+        if os.path.getsize(filepath) > 48 * 1024 * 1024:
+            await message.answer("Видео слишком большое для отправки через бота (лимит 48 МБ).")
+            return
+
+        video_file = FSInputFile(filepath)
+        if filepath.lower().endswith(".mp4"):
+            await message.answer_video(
+                video=video_file,
+                caption="📥 Видео скачано",
+                supports_streaming=True
+            )
+        else:
+            await message.answer_document(
+                document=video_file,
+                caption="📥 Видео скачано (формат файла не MP4)"
+            )
+    except Exception:
+        log.exception("Could not send downloaded video")
+        await message.answer("Видео скачано, но Telegram не смог его отправить.")
+    finally:
+        try:
+            if os.path.exists(filepath):
+                os.remove(filepath)
+        except OSError:
+            log.warning("Could not remove temporary video: %s", filepath)
 
 
 @dp.message(MusicSearch.waiting_for_query, F.text)
