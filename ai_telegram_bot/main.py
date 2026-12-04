@@ -19,6 +19,7 @@ from aiogram.types import (
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from groq import Groq
+import edge_tts
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,7 +39,7 @@ WEBAPP_URL = os.getenv("WEBAPP_URL", "https://example.com").strip()
 TEXT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b").strip()
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-large-v3-turbo").strip()
-TTS_MODEL = os.getenv("TTS_MODEL", "canopylabs/orpheus-v1-english").strip()
+TTS_MODEL = os.getenv("TTS_MODEL", "edge-tts:ru-RU-DmitryNeural").strip()
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is missing in Railway Variables")
@@ -226,14 +227,21 @@ def transcribe_voice(audio_bytes, filename="voice.ogg"):
         return ""
 
 
+async def _generate_speech_async(text):
+    voice = TTS_MODEL.split(":", 1)[1] if TTS_MODEL.startswith("edge-tts:") else "ru-RU-DmitryNeural"
+    communicate = edge_tts.Communicate(text[:4000], voice)
+    audio = bytearray()
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            audio.extend(chunk["data"])
+    return bytes(audio)
+
+
 def generate_speech(text):
     try:
-        response = groq_client.audio.speech.create(
-            model=TTS_MODEL, voice="troy", input=text[:4000], response_format="wav"
-        )
-        return response.read()
-    except Exception:
-        log.exception("TTS request failed")
+        return asyncio.run(_generate_speech_async(text))
+    except Exception as exc:
+        log.exception("TTS request failed: %s", exc)
         return b""
 
 
@@ -406,7 +414,7 @@ async def create_and_send_speech(message, text):
         await message.answer("Не удалось сгенерировать аудио. Проверь доступность TTS-модели.")
         return
     await message.answer_audio(
-        BufferedInputFile(audio, filename="nova_voice.wav"),
+        BufferedInputFile(audio, filename="nova_voice.mp3"),
         caption="Озвучка готова."
     )
 
