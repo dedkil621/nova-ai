@@ -26,6 +26,12 @@ jobs:
         working-directory: nova-mobile
         run: npm install
 
+      - name: Prepare web assets
+        working-directory: nova-mobile
+        run: |
+          mkdir -p www
+          cp index.html manifest.webmanifest icon.svg www/
+
       - name: Add Android platform
         working-directory: nova-mobile
         run: npx cap add android
