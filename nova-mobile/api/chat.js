@@ -1,3 +1,5 @@
+const buckets = new Map();
+
 export default async function handler(req, res) {
   const origin = req.headers.origin || "";
   const allowed = new Set(["https://nova-mobile-dedkil621.vercel.app", "capacitor://localhost", "https://localhost", "http://localhost"]);
@@ -10,6 +12,13 @@ export default async function handler(req, res) {
   if (origin && !allowed.has(origin)) {
     return res.status(403).json({ error: "Origin not allowed" });
   }
+  const ip = String(req.headers["x-forwarded-for"] || "unknown").split(",")[0].trim();
+  const now = Date.now();
+  const bucket = buckets.get(ip) || { start: now, count: 0 };
+  if (now - bucket.start > 60000) { bucket.start = now; bucket.count = 0; }
+  bucket.count += 1;
+  buckets.set(ip, bucket);
+  if (bucket.count > 15) return res.status(429).json({ error: "Слишком много запросов. Подожди минуту." });
   const key = process.env.GROQ_API_KEY;
   if (!key) return res.status(503).json({ error: "Сервер NOVA пока не подключён: в Vercel нужно добавить GROQ_API_KEY." });
   const body = req.body || {};
