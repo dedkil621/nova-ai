@@ -45,6 +45,23 @@ VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b").strip()
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-large-v3-turbo").strip()
 TTS_MODEL = os.getenv("TTS_MODEL", "edge-tts:ru-RU-DmitryNeural").strip()
 
+# ============ ИНФО О РАЗРАБОТЧИКЕ ============
+DEV_INFO = {
+    "name": "Леша",
+    "username": "@dedkilb",
+    "about": "Создатель этого бота. Увлекаюсь программированием, нейросетями и автоматизацией.",
+    "stack": "Python, aiogram, Groq, SQLite, WebApp"
+}
+
+# Базовая информация добавляется к любому характеру ИИ.
+BASE_PROMPT = (
+    f"\\n\\nВажная информация: Тебя создал разработчик {DEV_INFO['name']} "
+    f"({DEV_INFO['username']}). О нем известно: {DEV_INFO['about']} "
+    f"Если пользователь спрашивает, кто тебя создал, кто твой автор "
+    f"или кто добавил тебя в Telegram — отвечай, что это "
+    f"{DEV_INFO['name']} ({DEV_INFO['username']})."
+)
+
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is missing in Railway Variables")
 if not GROQ_API_KEY:
@@ -251,7 +268,7 @@ async def close_ticket_db(ticket_id):
 async def ask_groq_text(user_id, user_text):
     persona = await get_user_persona(user_id)
     history = await get_history_db(user_id)
-    messages = [{"role": "system", "content": PERSONAS[persona]["prompt"]}]
+    messages = [{"role": "system", "content": PERSONAS[persona]["prompt"] + BASE_PROMPT}]
     messages.extend(history)
     messages.append({"role": "user", "content": user_text})
     await add_message_db(user_id, "user", user_text)
@@ -561,6 +578,7 @@ def main_menu_kb():
         InlineKeyboardButton(text="Аудио из текста", callback_data="say_prompt"),
         InlineKeyboardButton(text="О боте", callback_data="about")
     )
+    b.row(InlineKeyboardButton(text="👨‍💻 О разработчике", callback_data="creator_info"))
     b.row(InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings_menu"))
     return b.as_markup()
 
@@ -651,6 +669,19 @@ async def cmd_about(message: Message):
         "NOVA AI — Telegram-бот на aiogram 3 и Groq.\n"
         "История и настройки хранятся в SQLite. Есть характеры и поддержка."
     )
+
+
+@dp.message(Command("creator"))
+async def cmd_creator(message: Message):
+    text = (
+        f"👨‍💻 <b>Информация о разработчике</b>\\n\\n"
+        f"<b>Имя:</b> {html.escape(DEV_INFO['name'])}\\n"
+        f"<b>Связь:</b> {html.escape(DEV_INFO['username'])}\\n"
+        f"<b>О себе:</b> {html.escape(DEV_INFO['about'])}\\n"
+        f"<b>Технологии:</b> {html.escape(DEV_INFO['stack'])}\\n\\n"
+        "Бот написан на Python с использованием aiogram и Groq."
+    )
+    await message.answer(text, parse_mode="HTML")
 
 
 @dp.message(Command("app"))
@@ -967,6 +998,20 @@ async def cb_music_download(call: CallbackQuery):
 async def cb_about(call: CallbackQuery):
     await call.answer()
     await call.message.answer("NOVA AI — Telegram-бот на aiogram 3 и Groq.")
+
+
+@dp.callback_query(F.data == "creator_info")
+async def cb_creator_info(call: CallbackQuery):
+    await call.answer()
+    text = (
+        f"👨‍💻 <b>Информация о разработчике</b>\\n\\n"
+        f"<b>Имя:</b> {html.escape(DEV_INFO['name'])}\\n"
+        f"<b>Связь:</b> {html.escape(DEV_INFO['username'])}\\n"
+        f"<b>О себе:</b> {html.escape(DEV_INFO['about'])}\\n"
+        f"<b>Технологии:</b> {html.escape(DEV_INFO['stack'])}\\n\\n"
+        "Бот написан на Python с использованием aiogram и Groq."
+    )
+    await call.message.answer(text, parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "stats")
