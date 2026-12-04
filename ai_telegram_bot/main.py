@@ -79,6 +79,10 @@ class MusicSearch(StatesGroup):
     waiting_for_query = State()
 
 
+class OCRState(StatesGroup):
+    waiting_for_photo = State()
+
+
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""CREATE TABLE IF NOT EXISTS messages (
@@ -444,6 +448,9 @@ def main_menu_kb():
         InlineKeyboardButton(text="🎵 Поиск музыки", callback_data="music_search_prompt")
     )
     b.row(
+        InlineKeyboardButton(text="📄 Распознать текст", callback_data="ocr_prompt")
+    )
+    b.row(
         InlineKeyboardButton(text="Характер", callback_data="persona_menu"),
         InlineKeyboardButton(text="Статистика", callback_data="stats")
     )
@@ -660,6 +667,16 @@ async def cb_music_search_prompt(call: CallbackQuery, state: FSMContext):
     )
 
 
+
+@dp.callback_query(F.data == "ocr_prompt")
+async def cb_ocr_prompt(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(OCRState.waiting_for_photo)
+    await call.message.answer(
+        "Отправь фото или скриншот, и я извлеку из него текст."
+    )
+
+
 @dp.message(MusicSearch.waiting_for_query, F.text)
 async def music_search_query(message: Message, state: FSMContext):
     query = message.text.strip()
@@ -814,6 +831,37 @@ async def cb_close_ticket(call: CallbackQuery):
     await close_ticket_db(ticket_id)
     await call.answer("Тикет закрыт.")
     await call.message.edit_text(f"Тикет #{ticket_id} закрыт.")
+
+
+@dp.message(OCRState.waiting_for_photo, F.photo)
+async def process_ocr_photo(message: Message, state: FSMContext):
+    await state.clear()
+    thinking = await message.answer("🔍 Смотрю на картинку и распознаю текст...")
+    await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+
+    photo = message.photo[-1]
+    file = await bot.get_file(photo.file_id)
+    buf = io.BytesIO()
+    await bot.download_file(file.file_path, buf)
+
+    ocr_prompt = (
+        "Извлеки весь видимый текст с этой картинки. "
+        "Сохрани исходные слова, цифры, знаки препинания и переносы строк, "
+        "насколько это возможно. Не описывай изображение и не добавляй пояснений. "
+        "Если текста нет, напиши: Текст не найден."
+    )
+    answer = await asyncio.to_thread(
+        ask_groq_vision, buf.getvalue(), ocr_prompt
+    )
+
+    try:
+        await thinking.delete()
+    except Exception:
+        pass
+
+    await message.answer(
+        "📄 Распознанный текст:\n\n" + answer
+    )
 
 
 @dp.message(F.photo)
