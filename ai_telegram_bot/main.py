@@ -247,13 +247,49 @@ def transcribe_voice(audio_bytes, filename="voice.ogg"):
 
 
 async def _generate_speech_async(text):
-    voice = TTS_MODEL.split(":", 1)[1] if TTS_MODEL.startswith("edge-tts:") else "ru-RU-DmitryNeural"
-    communicate = edge_tts.Communicate(text[:4000], voice)
-    audio = bytearray()
-    async for chunk in communicate.stream():
-        if chunk.get("type") == "audio":
-            audio.extend(chunk["data"])
-    return bytes(audio)
+    import tempfile
+
+    configured_voice = (
+        TTS_MODEL.split(":", 1)[1]
+        if TTS_MODEL.startswith("edge-tts:")
+        else "ru-RU-DmitryNeural"
+    )
+    voices = [configured_voice]
+    if configured_voice != "ru-RU-DmitryNeural":
+        voices.append("ru-RU-DmitryNeural")
+    if configured_voice != "ru-RU-SvetlanaNeural":
+        voices.append("ru-RU-SvetlanaNeural")
+
+    clean_text = (text or "").strip()[:4000]
+    if not clean_text:
+        return b""
+
+    last_error = None
+    for voice in voices:
+        path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp:
+                path = temp.name
+            communicate = edge_tts.Communicate(clean_text, voice)
+            await communicate.save(path)
+            with open(path, "rb") as audio_file:
+                audio = audio_file.read()
+            if audio:
+                return audio
+            last_error = RuntimeError("Edge TTS вернул пустой аудиофайл")
+        except Exception as exc:
+            last_error = exc
+            log.warning("TTS voice %s failed: %s", voice, exc)
+        finally:
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    if last_error:
+        raise last_error
+    return b""
 
 
 def generate_speech(text):
