@@ -4,7 +4,7 @@ import io
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -81,6 +81,15 @@ class MusicSearch(StatesGroup):
 
 class OCRState(StatesGroup):
     waiting_for_photo = State()
+
+
+class SettingsState(StatesGroup):
+    menu = State()
+
+
+voice_mode_enabled = {}
+voice_usage = {}
+DAILY_VOICE_LIMIT = 20
 
 
 async def init_db():
@@ -458,6 +467,7 @@ def main_menu_kb():
         InlineKeyboardButton(text="Аудио из текста", callback_data="say_prompt"),
         InlineKeyboardButton(text="О боте", callback_data="about")
     )
+    b.row(InlineKeyboardButton(text="⚙️ Настройки", callback_data="settings_menu"))
     return b.as_markup()
 
 
@@ -649,6 +659,82 @@ async def cb_persona_menu(call: CallbackQuery):
     await call.answer()
     current = await get_user_persona(call.from_user.id)
     await call.message.answer("Выбери характер:", reply_markup=persona_kb(current))
+
+
+@dp.callback_query(F.data == "settings_menu")
+async def cb_settings_menu(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(SettingsState.menu)
+
+    user_id = call.from_user.id
+    is_enabled = voice_mode_enabled.get(user_id, False)
+    status = "ВКЛЮЧЕН ✅" if is_enabled else "ВЫКЛЮЧЕН ❌"
+
+    today = date.today()
+    usage = voice_usage.get(user_id, {"date": today, "count": 0})
+    if usage["date"] != today:
+        usage = {"date": today, "count": 0}
+        voice_usage[user_id] = usage
+
+    if user_id in ADMIN_IDS:
+        limit_text = "♾️ <b>Безлимит (Админ)</b>"
+    else:
+        remaining = max(0, DAILY_VOICE_LIMIT - usage["count"])
+        limit_text = f"Осталось голосовых сегодня: <b>{remaining}/{DAILY_VOICE_LIMIT}</b>"
+
+    text = (
+        f"⚙️ <b>Настройки голосового режима</b>\\n\\n"
+        f"Режим «Нова»: <b>{status}</b>\\n"
+        f"{limit_text}\\n\\n"
+        "Когда режим включен, я буду отвечать аудио на твой текст или голос."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🔴 Выключить" if is_enabled else "🟢 Включить",
+            callback_data="toggle_voice_mode"
+        )],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_main")]
+    ])
+    await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+
+
+@dp.callback_query(F.data == "toggle_voice_mode")
+async def cb_toggle_voice_mode(call: CallbackQuery, state: FSMContext):
+    user_id = call.from_user.id
+    voice_mode_enabled[user_id] = not voice_mode_enabled.get(user_id, False)
+    await call.answer("Голосовой режим включён." if voice_mode_enabled[user_id] else "Голосовой режим выключен.")
+    await cb_settings_menu(call, state)
+
+
+@dp.callback_query(F.data == "back_to_main")
+async def cb_back_to_main(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.clear()
+    await call.message.edit_text("Главное меню NOVA:", reply_markup=main_menu_kb())
+
+
+async def send_voice_mode_answer(message: Message, user_id: int, answer: str):
+    usage = voice_usage.get(user_id, {"date": date.today(), "count": 0})
+    if usage["date"] != date.today():
+        usage = {"date": date.today(), "count": 0}
+    status = await message.answer("🎙️ Генерирую голос...")
+    audio = await asyncio.to_thread(generate_speech, answer)
+    try:
+        await status.delete()
+    except Exception:
+        pass
+
+    if not audio:
+        await message.answer("Не удалось создать голос. Вот текст:\\n\\n" + answer)
+        return
+
+    await message.answer_audio(
+        BufferedInputFile(audio, filename="nova_voice.mp3"),
+        caption=("🎙️ " + answer)[:1024]
+    )
+    if user_id not in ADMIN_IDS:
+        usage["count"] += 1
+        voice_usage[user_id] = usage
 
 
 @dp.callback_query(F.data == "clear_history")
@@ -884,6 +970,16 @@ async def handle_photo(message: Message):
 
 @dp.message(F.voice)
 async def handle_voice(message: Message):
+    user_id = message.from_user.id
+    if voice_mode_enabled.get(user_id, False) and user_id not in ADMIN_IDS:
+        usage = voice_usage.get(user_id, {"date": date.today(), "count": 0})
+        if usage["date"] != date.today():
+            usage = {"date": date.today(), "count": 0}
+            voice_usage[user_id] = usage
+        if usage["count"] >= DAILY_VOICE_LIMIT:
+            await message.answer("❌ Лимит голосовых на сегодня исчерпан (20/20).")
+            return
+
     status = await message.answer("Распознаю голосовое...")
     file = await bot.get_file(message.voice.file_id)
     buffer = io.BytesIO()
@@ -896,9 +992,13 @@ async def handle_voice(message: Message):
     if not recognized:
         await message.answer("Не удалось распознать голосовое.")
         return
-    await message.answer("Распознано: " + recognized)
-    answer = await ask_groq_text(message.from_user.id, recognized)
-    await send_long(message, answer)
+
+    answer = await ask_groq_text(user_id, recognized)
+    if voice_mode_enabled.get(user_id, False):
+        await send_voice_mode_answer(message, user_id, answer)
+    else:
+        await message.answer("Распознано: " + recognized)
+        await send_long(message, answer)
 
 
 @dp.message(F.video)
@@ -938,13 +1038,28 @@ async def handle_text(message: Message):
     prompt = (message.text or "").strip()
     if not prompt:
         return
+    user_id = message.from_user.id
+
+    if voice_mode_enabled.get(user_id, False) and user_id not in ADMIN_IDS:
+        usage = voice_usage.get(user_id, {"date": date.today(), "count": 0})
+        if usage["date"] != date.today():
+            usage = {"date": date.today(), "count": 0}
+            voice_usage[user_id] = usage
+        if usage["count"] >= DAILY_VOICE_LIMIT:
+            await message.answer("❌ Лимит голосовых на сегодня исчерпан (20/20).")
+            return
+
     status = await message.answer("Думаю...")
-    answer = await ask_groq_text(message.from_user.id, prompt)
+    answer = await ask_groq_text(user_id, prompt)
     try:
         await status.delete()
     except Exception:
         pass
-    await send_long(message, answer)
+
+    if voice_mode_enabled.get(user_id, False):
+        await send_voice_mode_answer(message, user_id, answer)
+    else:
+        await send_long(message, answer)
 
 
 async def main():
