@@ -283,7 +283,12 @@ def search_legal_music(query):
         "https://creativecommons.org/licenses/by/4.0/",
         "https://creativecommons.org/licenses/by-sa/4.0/",
     }
-    return [d for d in docs if d.get("identifier") and d.get("licenseurl") in allowed]
+    return [
+        d for d in docs
+        if d.get("identifier")
+        and len(d["identifier"]) <= 48
+        and d.get("licenseurl") in allowed
+    ]
 
 
 def download_legal_track(identifier):
