@@ -543,14 +543,6 @@ async def cb_clear(call: CallbackQuery):
 
 
 @dp.callback_query(F.data == "music_search_prompt")
-async def cb_music_search_prompt(call: CallbackQuery):
-    await call.answer()
-    await call.message.answer(
-        "🎵 Раздел поиска музыки добавлен. Подключение музыкального каталога ещё не настроено."
-    )
-
-
-@dp.callback_query(F.data == "music_search_prompt")
 async def cb_music_search_prompt(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await state.set_state(MusicSearch.waiting_for_query)
