@@ -451,8 +451,34 @@ async def _generate_speech_async(text):
                 except OSError:
                     pass
 
-    if last_error:
-        raise last_error
+    # Резервная озвучка через gTTS, если Edge TTS недоступен.
+    fallback_path = None
+    try:
+        from gtts import gTTS
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temp:
+            fallback_path = temp.name
+        tts = gTTS(text=clean_text, lang="ru", slow=False)
+        await asyncio.to_thread(tts.save, fallback_path)
+        with open(fallback_path, "rb") as audio_file:
+            fallback_audio = audio_file.read()
+        if fallback_audio:
+            log.info("TTS fallback gTTS succeeded")
+            return fallback_audio
+        raise RuntimeError("gTTS вернул пустой аудиофайл")
+    except Exception as fallback_exc:
+        log.exception("TTS fallback gTTS failed: %s", fallback_exc)
+        if last_error:
+            raise RuntimeError(
+                f"Edge TTS failed: {last_error}; gTTS fallback failed: {fallback_exc}"
+            ) from fallback_exc
+        raise
+    finally:
+        if fallback_path and os.path.exists(fallback_path):
+            try:
+                os.remove(fallback_path)
+            except OSError:
+                pass
+
     return b""
 
 
