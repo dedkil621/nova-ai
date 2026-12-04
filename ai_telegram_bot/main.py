@@ -811,7 +811,10 @@ async def cmd_start(message: Message):
         "/stats — статистика\n"
         "/export — скачать историю\n"
         "/app — мини-приложение\n"
-        "/about — о боте",
+        "/about — о боте\n"
+        "/search — поиск в интернете\n"
+        "/memory — посмотреть долгую память\n"
+        "/forgetmemory — очистить долгую память",
         reply_markup=main_menu_kb()
     )
     await message.answer("Кнопки меню включены.", reply_markup=reply_menu_kb())
