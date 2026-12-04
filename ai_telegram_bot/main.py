@@ -733,8 +733,8 @@ async def cmd_remind(message: Message):
         message.from_user.id, reminder_text, remind_time
     )
     await message.answer(
-        f"✅ Напоминание #{reminder_id} сохранено.\\n"
-        f"Напомню через {amount} {unit_name}.\\n"
+        f"✅ Напоминание #{reminder_id} сохранено.\n"
+        f"Напомню через {amount} {unit_name}.\n"
         f"Текст: <i>{html.escape(reminder_text)}</i>",
         parse_mode="HTML"
     )
