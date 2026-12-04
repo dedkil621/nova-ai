@@ -1,114 +1,640 @@
 import asyncio
+import base64
+import io
+import json
 import logging
 import os
-from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
 
+import aiosqlite
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message
-from groq import AsyncGroq
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import (
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, BufferedInputFile
+)
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from groq import Groq
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 )
 log = logging.getLogger("nova-ai")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-ADMIN_ID = os.getenv("ADMIN_ID", "").strip()
-MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+ADMIN_IDS_RAW = os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", "")).strip()
+ADMIN_IDS = []
+for item in ADMIN_IDS_RAW.replace(";", ",").split(","):
+    if item.strip().isdigit():
+        ADMIN_IDS.append(int(item.strip()))
+
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://example.com").strip()
+TEXT_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen3.8-27b").strip()
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-large-v3-turbo").strip()
+TTS_MODEL = os.getenv("TTS_MODEL", "canopylabs/orpheus-v1-english").strip()
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is missing in Railway Variables")
 if not GROQ_API_KEY:
     raise RuntimeError("GROQ_API_KEY is missing in Railway Variables")
 
+DB_PATH = os.getenv("DB_PATH", "bot.db")
+MAX_HISTORY = 20
 bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
-ai = AsyncGroq(api_key=GROQ_API_KEY)
-history = defaultdict(list)
+dp = Dispatcher(storage=MemoryStorage())
+groq_client = Groq(api_key=GROQ_API_KEY)
 
-SYSTEM_PROMPT = (
-    "Ты NOVA AI — дружелюбный русскоязычный ИИ-помощник. "
-    "Отвечай естественно, понятно и по делу. Если пользователь пишет по-русски, "
-    "отвечай по-русски. Не выдумывай факты."
-)
+PERSONAS = {
+    "normal": {"name": "Обычный", "prompt": "Ты NOVA AI — дружелюбный помощник. Отвечай естественно, кратко и по делу."},
+    "evil": {"name": "Злой", "prompt": "Общайся дерзко и с лёгкой грубоватой иронией, но не унижай пользователя и не переходи на травлю."},
+    "argumentative": {"name": "Спорящий", "prompt": "Ты любишь проверять идеи на прочность: задавай неудобные вопросы, находи слабые места и аргументированно спорь."},
+    "negative": {"name": "Скептик", "prompt": "Ты скептик. Не соглашайся автоматически, проверяй предположения и объясняй риски, но не отрицай очевидные факты."},
+    "kind": {"name": "Добрый", "prompt": "Ты добрый и поддерживающий помощник. Будь искренним, не льсти без причины."},
+}
+
+
+class Support(StatesGroup):
+    waiting_for_message = State()
+
+
+class AdminReply(StatesGroup):
+    waiting_for_reply = State()
+
+
+class SayText(StatesGroup):
+    waiting_for_text = State()
+
+
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            username TEXT,
+            status TEXT DEFAULT 'open',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS ticket_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket_id INTEGER NOT NULL,
+            sender TEXT NOT NULL,
+            text TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS user_settings (
+            user_id INTEGER PRIMARY KEY,
+            persona TEXT DEFAULT 'normal'
+        )""")
+        await db.commit()
+
+
+async def add_message_db(user_id, role, content):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO messages (user_id, role, content) VALUES (?, ?, ?)",
+            (user_id, role, content)
+        )
+        await db.commit()
+
+
+async def get_history_db(user_id, limit=MAX_HISTORY):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT role, content FROM messages WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            (user_id, limit)
+        )
+        rows = await cur.fetchall()
+    rows.reverse()
+    return [{"role": role, "content": content} for role, content in rows]
+
+
+async def clear_history_db(user_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM messages WHERE user_id=?", (user_id,))
+        await db.commit()
+
+
+async def get_user_persona(user_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT persona FROM user_settings WHERE user_id=?", (user_id,))
+        row = await cur.fetchone()
+    return row[0] if row and row[0] in PERSONAS else "normal"
+
+
+async def set_user_persona(user_id, persona):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO user_settings(user_id, persona) VALUES(?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET persona=excluded.persona",
+            (user_id, persona)
+        )
+        await db.commit()
+
+
+async def create_ticket_db(user_id, username):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "INSERT INTO tickets(user_id, username) VALUES(?, ?)",
+            (user_id, username)
+        )
+        await db.commit()
+        return cur.lastrowid
+
+
+async def add_ticket_message_db(ticket_id, sender, text):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO ticket_messages(ticket_id, sender, text) VALUES(?, ?, ?)",
+            (ticket_id, sender, text)
+        )
+        await db.commit()
+
+
+async def close_ticket_db(ticket_id):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("UPDATE tickets SET status='closed' WHERE id=?", (ticket_id,))
+        await db.commit()
+
+
+async def ask_groq_text(user_id, user_text):
+    persona = await get_user_persona(user_id)
+    history = await get_history_db(user_id)
+    messages = [{"role": "system", "content": PERSONAS[persona]["prompt"]}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": user_text})
+    await add_message_db(user_id, "user", user_text)
+    try:
+        response = await asyncio.to_thread(
+            groq_client.chat.completions.create,
+            model=TEXT_MODEL,
+            messages=messages,
+            temperature=0.7,
+            max_tokens=2048,
+        )
+        answer = response.choices[0].message.content or "ИИ вернул пустой ответ."
+        await add_message_db(user_id, "assistant", answer)
+        return answer
+    except Exception:
+        log.exception("Groq text request failed")
+        return "Не получилось получить ответ от ИИ. Проверь модель и GROQ_API_KEY в настройках Railway."
+
+
+def ask_groq_vision(image_bytes, prompt):
+    try:
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        completion = groq_client.chat.completions.create(
+            model=VISION_MODEL,
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + encoded
+                }},
+            ]}],
+            temperature=0.4,
+            max_completion_tokens=800,
+        )
+        return completion.choices[0].message.content or "Не удалось разобрать изображение."
+    except Exception:
+        log.exception("Groq vision request failed")
+        return "Не получилось разобрать изображение. Проверь доступность модели зрения."
+
+
+def transcribe_voice(audio_bytes, filename="voice.ogg"):
+    try:
+        audio = io.BytesIO(audio_bytes)
+        audio.name = filename
+        result = groq_client.audio.transcriptions.create(
+            file=audio, model=WHISPER_MODEL
+        )
+        return result.text.strip()
+    except Exception:
+        log.exception("Whisper request failed")
+        return ""
+
+
+def generate_speech(text):
+    try:
+        response = groq_client.audio.speech.create(
+            model=TTS_MODEL, voice="troy", input=text[:4000], response_format="wav"
+        )
+        return response.read()
+    except Exception:
+        log.exception("TTS request failed")
+        return b""
+
+
+def main_menu_kb():
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Очистить историю", callback_data="clear_history"),
+        InlineKeyboardButton(text="Поддержка", callback_data="support")
+    )
+    b.row(
+        InlineKeyboardButton(text="Характер", callback_data="persona_menu"),
+        InlineKeyboardButton(text="Статистика", callback_data="stats")
+    )
+    b.row(
+        InlineKeyboardButton(text="Аудио из текста", callback_data="say_prompt"),
+        InlineKeyboardButton(text="О боте", callback_data="about")
+    )
+    return b.as_markup()
+
+
+def reply_menu_kb():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="Новый чат"), KeyboardButton(text="Поддержка")],
+            [KeyboardButton(text="Мини-приложение", web_app=WebAppInfo(url=WEBAPP_URL))]
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Напиши сообщение..."
+    )
+
+
+def persona_kb(current):
+    b = InlineKeyboardBuilder()
+    for key, value in PERSONAS.items():
+        mark = " ✓" if key == current else ""
+        b.row(InlineKeyboardButton(
+            text=value["name"] + mark, callback_data="set_persona:" + key
+        ))
+    return b.as_markup()
+
+
+def admin_ticket_kb(ticket_id):
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Ответить", callback_data=f"reply_ticket:{ticket_id}"),
+        InlineKeyboardButton(text="Закрыть", callback_data=f"close_ticket:{ticket_id}")
+    )
+    return b.as_markup()
+
+
+async def send_long(message: Message, text):
+    for start in range(0, len(text), 4096):
+        await message.answer(text[start:start + 4096])
 
 
 @dp.message(Command("start"))
-async def start(message: Message):
-    history.pop(message.from_user.id, None)
+async def cmd_start(message: Message):
+    p = await get_user_persona(message.from_user.id)
     await message.answer(
-        "Привет! Я NOVA AI ✨\n"
-        "Напиши мне сообщение — отвечу с помощью искусственного интеллекта.\n"
-        "Команда /clear очищает историю диалога."
+        f"Привет, {message.from_user.first_name}! Я NOVA AI ✨\n\n"
+        "Умею общаться с ИИ, анализировать фото и превью видео, "
+        "распознавать голосовые и озвучивать текст.\n"
+        f"Текущий характер: {PERSONAS[p]['name']}.\n"
+        "Команды: /help, /clear, /stats, /export, /app, /say, /persona.",
+        reply_markup=main_menu_kb()
+    )
+    await message.answer("Клавиатура активирована.", reply_markup=reply_menu_kb())
+
+
+@dp.message(Command("help"))
+async def cmd_help(message: Message):
+    await message.answer(
+        "Что умею:\n"
+        "• Текст — просто напиши.\n"
+        "• Фото — отправь картинку.\n"
+        "• Видео — анализирую его превью.\n"
+        "• Голосовые — распознаю и отвечаю.\n"
+        "• /say — озвучить текст.\n\n"
+        "Команды: /start /clear /model /stats /export /app /say /persona /about"
     )
 
 
 @dp.message(Command("clear"))
-async def clear(message: Message):
-    history.pop(message.from_user.id, None)
-    await message.answer("История диалога очищена.")
+async def cmd_clear(message: Message):
+    await clear_history_db(message.from_user.id)
+    await message.answer("История очищена.")
 
 
-@dp.message(Command("id"))
-async def get_id(message: Message):
-    await message.answer(f"Твой Telegram ID: {message.from_user.id}")
+@dp.message(Command("model"))
+async def cmd_model(message: Message):
+    await message.answer(
+        f"Текст: {TEXT_MODEL}\nЗрение: {VISION_MODEL}\n"
+        f"Распознавание речи: {WHISPER_MODEL}\nОзвучка: {TTS_MODEL}"
+    )
+
+
+@dp.message(Command("about"))
+async def cmd_about(message: Message):
+    await message.answer(
+        "NOVA AI — Telegram-бот на aiogram 3 и Groq.\n"
+        "История и настройки хранятся в SQLite. Есть характеры и поддержка."
+    )
+
+
+@dp.message(Command("app"))
+async def cmd_app(message: Message):
+    await message.answer(
+        "Мини-приложение:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть мини-приложение", web_app=WebAppInfo(url=WEBAPP_URL))
+        ]])
+    )
+
+
+@dp.message(Command("stats"))
+async def cmd_stats(message: Message):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT role, COUNT(*) FROM messages WHERE user_id=? GROUP BY role",
+            (message.from_user.id,)
+        )
+        counts = dict(await cur.fetchall())
+    user_count = counts.get("user", 0)
+    bot_count = counts.get("assistant", 0)
+    await message.answer(
+        f"Твои сообщения: {user_count}\nОтветы ИИ: {bot_count}\nВсего: {user_count + bot_count}"
+    )
+
+
+@dp.message(Command("export"))
+async def cmd_export(message: Message):
+    history = await get_history_db(message.from_user.id, limit=1000)
+    if not history:
+        await message.answer("История пуста.")
+        return
+    payload = {
+        "user_id": message.from_user.id,
+        "exported_at": datetime.now().isoformat(),
+        "messages": history
+    }
+    data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    await message.answer_document(
+        BufferedInputFile(data, filename="nova_history.json"),
+        caption="Экспорт истории."
+    )
+
+
+@dp.message(Command("say"))
+async def cmd_say(message: Message, state: FSMContext):
+    text = message.text.partition(" ")[2].strip()
+    if text:
+        await create_and_send_speech(message, text)
+    else:
+        await state.set_state(SayText.waiting_for_text)
+        await message.answer("Введи текст для озвучки:")
+
+
+async def create_and_send_speech(message, text):
+    status = await message.answer("Генерирую аудио...")
+    audio = await asyncio.to_thread(generate_speech, text)
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    if not audio:
+        await message.answer("Не удалось сгенерировать аудио. Проверь доступность TTS-модели.")
+        return
+    await message.answer_audio(
+        BufferedInputFile(audio, filename="nova_voice.wav"),
+        caption="Озвучка готова."
+    )
+
+
+@dp.message(SayText.waiting_for_text, F.text)
+async def say_text(message: Message, state: FSMContext):
+    await state.clear()
+    await create_and_send_speech(message, message.text)
+
+
+@dp.message(Command("persona"))
+async def cmd_persona(message: Message):
+    current = await get_user_persona(message.from_user.id)
+    await message.answer("Выбери характер:", reply_markup=persona_kb(current))
+
+
+@dp.callback_query(F.data.startswith("set_persona:"))
+async def cb_set_persona(call: CallbackQuery):
+    key = call.data.split(":", 1)[1]
+    if key not in PERSONAS:
+        await call.answer("Неизвестный характер.", show_alert=True)
+        return
+    await set_user_persona(call.from_user.id, key)
+    await call.answer("Характер изменён.")
+    await call.message.edit_text(
+        f"Текущий характер: {PERSONAS[key]['name']}",
+        reply_markup=persona_kb(key)
+    )
+
+
+@dp.callback_query(F.data == "persona_menu")
+async def cb_persona_menu(call: CallbackQuery):
+    await call.answer()
+    current = await get_user_persona(call.from_user.id)
+    await call.message.answer("Выбери характер:", reply_markup=persona_kb(current))
+
+
+@dp.callback_query(F.data == "clear_history")
+async def cb_clear(call: CallbackQuery):
+    await clear_history_db(call.from_user.id)
+    await call.answer("История очищена.")
+    await call.message.answer("Память диалога сброшена.")
+
+
+@dp.callback_query(F.data == "about")
+async def cb_about(call: CallbackQuery):
+    await call.answer()
+    await call.message.answer("NOVA AI — Telegram-бот на aiogram 3 и Groq.")
+
+
+@dp.callback_query(F.data == "stats")
+async def cb_stats(call: CallbackQuery):
+    await call.answer()
+    await cmd_stats(call.message)
+
+
+@dp.callback_query(F.data == "say_prompt")
+async def cb_say_prompt(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(SayText.waiting_for_text)
+    await call.message.answer("Введи текст для озвучки:")
+
+
+@dp.callback_query(F.data == "support")
+async def cb_support(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(Support.waiting_for_message)
+    await call.message.answer("Опиши проблему одним сообщением.")
+
+
+@dp.message(Support.waiting_for_message, F.text)
+async def support_message(message: Message, state: FSMContext):
+    await state.clear()
+    username = message.from_user.username or str(message.from_user.id)
+    ticket_id = await create_ticket_db(message.from_user.id, username)
+    await add_ticket_message_db(ticket_id, "user", message.text)
+    notice = (
+        f"Тикет #{ticket_id}\nОт: @{username} (ID: {message.from_user.id})\n\n"
+        f"{message.text}"
+    )
+    for admin_id in ADMIN_IDS:
+        try:
+            await bot.send_message(admin_id, notice, reply_markup=admin_ticket_kb(ticket_id))
+        except Exception:
+            log.exception("Could not notify admin %s", admin_id)
+    await message.answer(f"Тикет #{ticket_id} создан.")
+
+
+@dp.callback_query(F.data.startswith("reply_ticket:"))
+async def cb_reply_ticket(call: CallbackQuery, state: FSMContext):
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+    ticket_id = int(call.data.split(":", 1)[1])
+    await state.set_state(AdminReply.waiting_for_reply)
+    await state.update_data(ticket_id=ticket_id)
+    await call.answer()
+    await call.message.answer(f"Введи ответ для тикета #{ticket_id}:")
+
+
+@dp.message(AdminReply.waiting_for_reply, F.text)
+async def admin_reply(message: Message, state: FSMContext):
+    if message.from_user.id not in ADMIN_IDS:
+        await state.clear()
+        return
+    data = await state.get_data()
+    ticket_id = data.get("ticket_id")
+    await state.clear()
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT user_id FROM tickets WHERE id=?", (ticket_id,))
+        row = await cur.fetchone()
+    if not row:
+        await message.answer("Тикет не найден.")
+        return
+    user_id = row[0]
+    await add_ticket_message_db(ticket_id, "admin", message.text)
+    try:
+        await bot.send_message(user_id, f"Ответ по тикету #{ticket_id}:\n\n{message.text}")
+        await message.answer("Ответ отправлен.")
+        await close_ticket_db(ticket_id)
+        await message.answer("Тикет закрыт.")
+    except Exception:
+        log.exception("Could not send ticket reply")
+        await message.answer("Не удалось отправить ответ пользователю.")
+
+
+@dp.callback_query(F.data.startswith("close_ticket:"))
+async def cb_close_ticket(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+    ticket_id = int(call.data.split(":", 1)[1])
+    await close_ticket_db(ticket_id)
+    await call.answer("Тикет закрыт.")
+    await call.message.edit_text(f"Тикет #{ticket_id} закрыт.")
+
+
+@dp.message(F.photo)
+async def handle_photo(message: Message):
+    status = await message.answer("Смотрю фото...")
+    photo = message.photo[-1]
+    file = await bot.get_file(photo.file_id)
+    buffer = io.BytesIO()
+    await bot.download_file(file.file_path, buffer)
+    prompt = message.caption or "Опиши изображение и важные детали."
+    answer = await asyncio.to_thread(ask_groq_vision, buffer.getvalue(), prompt)
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    await send_long(message, answer)
+    await add_message_db(message.from_user.id, "user", "[Фото]")
+    await add_message_db(message.from_user.id, "assistant", answer)
+
+
+@dp.message(F.voice)
+async def handle_voice(message: Message):
+    status = await message.answer("Распознаю голосовое...")
+    file = await bot.get_file(message.voice.file_id)
+    buffer = io.BytesIO()
+    await bot.download_file(file.file_path, buffer)
+    recognized = await asyncio.to_thread(transcribe_voice, buffer.getvalue(), "voice.ogg")
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    if not recognized:
+        await message.answer("Не удалось распознать голосовое.")
+        return
+    await message.answer("Распознано: " + recognized)
+    answer = await ask_groq_text(message.from_user.id, recognized)
+    await send_long(message, answer)
+
+
+@dp.message(F.video)
+async def handle_video(message: Message):
+    if not message.video.thumbnail:
+        await message.answer("У этого видео нет превью. Отправь скриншот нужного кадра.")
+        return
+    status = await message.answer("Анализирую превью видео...")
+    file = await bot.get_file(message.video.thumbnail.file_id)
+    buffer = io.BytesIO()
+    await bot.download_file(file.file_path, buffer)
+    prompt = message.caption or "Опиши, что видно на превью видео."
+    answer = await asyncio.to_thread(ask_groq_vision, buffer.getvalue(), prompt)
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    await send_long(message, answer)
+    await add_message_db(message.from_user.id, "user", "[Видео: анализ превью]")
+    await add_message_db(message.from_user.id, "assistant", answer)
+
+
+@dp.message(F.text == "Новый чат")
+async def btn_new_chat(message: Message):
+    await clear_history_db(message.from_user.id)
+    await message.answer("Новый чат. История очищена.")
+
+
+@dp.message(F.text == "Поддержка")
+async def btn_support(message: Message, state: FSMContext):
+    await state.set_state(Support.waiting_for_message)
+    await message.answer("Опиши проблему одним сообщением.")
 
 
 @dp.message(F.text)
-async def chat(message: Message):
-    user_id = message.from_user.id
-    prompt = message.text.strip()
+async def handle_text(message: Message):
+    prompt = (message.text or "").strip()
     if not prompt:
         return
-
-    if ADMIN_ID and prompt.startswith("/admin"):
-        if str(user_id) != ADMIN_ID:
-            await message.answer("Эта команда доступна только администратору.")
-            return
-
-    wait_message = await message.answer("Думаю…")
-    dialog = history[user_id]
-    dialog.append({"role": "user", "content": prompt})
-    dialog[:] = dialog[-20:]
-
+    status = await message.answer("Думаю...")
+    answer = await ask_groq_text(message.from_user.id, prompt)
     try:
-        response = await ai.chat.completions.create(
-            model=MODEL,
-            messages=[{"role": "system", "content": SYSTEM_PROMPT}, *dialog],
-            temperature=0.7,
-            max_tokens=2048,
-        )
-        answer = response.choices[0].message.content or "Не удалось получить ответ."
-        dialog.append({"role": "assistant", "content": answer})
-        dialog[:] = dialog[-20:]
-        await wait_message.edit_text(answer[:4096])
-        if len(answer) > 4096:
-            for offset in range(4096, len(answer), 4096):
-                await message.answer(answer[offset:offset + 4096])
+        await status.delete()
     except Exception:
-        log.exception("AI request failed")
-        if dialog and dialog[-1].get("role") == "user":
-            dialog.pop()
-        await wait_message.edit_text(
-            "Не получилось получить ответ от ИИ. Попробуй ещё раз чуть позже."
-        )
-
-
-@dp.message()
-async def unsupported(message: Message):
-    await message.answer("Пока я умею обрабатывать текстовые сообщения.")
+        pass
+    await send_long(message, answer)
 
 
 async def main():
-    log.info("Starting NOVA AI polling bot")
+    await init_db()
+    log.info("NOVA AI started")
+    log.info("Text model: %s", TEXT_MODEL)
+    log.info("Vision model: %s", VISION_MODEL)
+    log.info("Whisper model: %s", WHISPER_MODEL)
+    log.info("TTS model: %s", TTS_MODEL)
     await bot.delete_webhook(drop_pending_updates=True)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
-        await ai.close()
+        groq_client.close()
         await bot.session.close()
 
 
