@@ -9,3 +9,4 @@ gTTS>=2.5.4
 pollinations>=4.5.1
 requests>=2.32.0
 packaging>=24.2
+aiohttp>=3.9,<4.0
