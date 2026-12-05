@@ -1904,11 +1904,26 @@ async def web_chat(request):
     answer = await ask_groq_text(_web_user_id(client_id), message)
     return web.json_response({"answer": answer})
 
+
+async def web_clear(request):
+    if not _web_authorized(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    client_id = str(payload.get("client_id", "")).strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", client_id):
+        return web.json_response({"error": "invalid_client_id"}, status=400)
+    await clear_history_db(_web_user_id(client_id))
+    return web.json_response({"ok": True})
+
 async def start_web_api():
     app = web.Application(client_max_size=16 * 1024)
     app.router.add_get("/health", web_health)
     app.router.add_get("/api/history", web_history)
     app.router.add_post("/api/chat", web_chat)
+    app.router.add_post("/api/clear", web_clear)
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", "8080"))
