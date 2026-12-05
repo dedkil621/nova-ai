@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import html
+import hashlib
+from aiohttp import web
 import tempfile
 import pollinations
 import requests
