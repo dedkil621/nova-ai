@@ -1866,7 +1866,7 @@ async def show_admin_panel(message: Message, state: FSMContext):
     await message.answer("🛠 Панель разработчика:", reply_markup=b.as_markup())
 
 
-@dp.message(F.text)
+@dp.message(lambda message: bool(ADMIN_SECRET_CODE) and message.text == ADMIN_SECRET_CODE)
 async def open_admin_panel(message: Message, state: FSMContext):
     if not ADMIN_SECRET_CODE or (message.text or "").strip() != ADMIN_SECRET_CODE:
         return
@@ -1929,10 +1929,10 @@ async def cb_admin_stats(call: CallbackQuery):
         knowledge_count = (await cur.fetchone())[0]
     await call.answer()
     await call.message.answer(
-        f"📊 <b>Статистика NOVA</b>\\n\\n"
-        f"Уникальных пользователей: {users}\\n"
-        f"Всего сообщений: {msgs}\\n"
-        f"Открытых обращений: {tickets}\\n"
+        f"📊 <b>Статистика NOVA</b>\n\n"
+        f"Уникальных пользователей: {users}\n"
+        f"Всего сообщений: {msgs}\n"
+        f"Открытых обращений: {tickets}\n"
         f"Записей в базе знаний: {knowledge_count}",
         parse_mode="HTML"
     )
