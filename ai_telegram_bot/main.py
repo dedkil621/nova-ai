@@ -1855,8 +1855,69 @@ async def handle_text(message: Message):
         await send_long(message, answer)
 
 
+
+# ============ WEB API ДЛЯ САЙТА NOVA ============
+WEB_API_SECRET = os.getenv("NOVA_WEB_API_SECRET", "").strip()
+_web_rate = {}
+
+def _web_user_id(client_id: str) -> int:
+    digest = hashlib.sha256(client_id.encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") & 0x7FFFFFFFFFFFFFFF
+
+def _web_authorized(request):
+    return bool(WEB_API_SECRET) and request.headers.get("Authorization", "") == "Bearer " + WEB_API_SECRET
+
+async def web_health(request):
+    return web.json_response({"status": "ok", "service": "nova-ai"})
+
+async def web_history(request):
+    if not _web_authorized(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    client_id = request.query.get("client_id", "")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", client_id):
+        return web.json_response({"error": "invalid_client_id"}, status=400)
+    history = await get_history_db(_web_user_id(client_id))
+    return web.json_response({"messages": history})
+
+async def web_chat(request):
+    if not _web_authorized(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    try:
+        payload = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    client_id = str(payload.get("client_id", "")).strip()
+    message = str(payload.get("message", "")).strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", client_id):
+        return web.json_response({"error": "invalid_client_id"}, status=400)
+    if not message or len(message) > 4000:
+        return web.json_response({"error": "message_must_be_1_to_4000_chars"}, status=400)
+    now = datetime.now().timestamp()
+    recent = [t for t in _web_rate.get(client_id, []) if now - t < 600]
+    if len(recent) >= 20:
+        _web_rate[client_id] = recent
+        return web.json_response({"error": "rate_limited", "message": "Слишком много сообщений. Попробуй позже."}, status=429)
+    recent.append(now)
+    _web_rate[client_id] = recent
+    answer = await ask_groq_text(_web_user_id(client_id), message)
+    return web.json_response({"answer": answer})
+
+async def start_web_api():
+    app = web.Application(client_max_size=16 * 1024)
+    app.router.add_get("/health", web_health)
+    app.router.add_get("/api/history", web_history)
+    app.router.add_post("/api/chat", web_chat)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", "8080"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    log.info("NOVA web API listening on port %s", port)
+    return runner
+
 async def main():
     await init_db()
+    web_runner = await start_web_api()
     reminder_task = asyncio.create_task(reminder_worker())
     log.info("Reminder worker started")
     log.info("NOVA AI started")
@@ -1868,6 +1929,7 @@ async def main():
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        await web_runner.cleanup()
         reminder_task.cancel()
         try:
             await reminder_task
