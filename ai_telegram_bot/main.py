@@ -2007,8 +2007,138 @@ async def handle_business_message(message: Message):
         owner_id = row[0]
         business_connection_owners[connection_id] = owner_id
 
-    # Не отвечаем на сообщения, отправленные самим владельцем аккаунта.
+
+    # Команды NOVA в Telegram Business выполняются только владельцем аккаунта.
     if message.from_user.id == owner_id:
+        command = message.text.strip()
+        chat_id = message.chat.id
+        async def send_business(text, reply_markup=None, parse_mode=None):
+            return await bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                business_connection_id=connection_id,
+                reply_markup=reply_markup,
+                parse_mode=parse_mode
+            )
+
+        if command == ".help":
+            await send_business(
+                "🛠 <b>Команды NOVA в Business</b>\\n\\n"
+                "🎮 Игры:\\n"
+                ".крестики — крестики-нолики с собеседником\\n"
+                ".knb — камень-ножницы-бумага\\n\\n"
+                "🎭 Приколы:\\n"
+                ".shek 5000 — шуточный чек (не настоящий)\\n"
+                ".moom — безопасная симуляция взлома\\n"
+                ".jop 3 Привет — повторить текст до 5 раз\\n"
+                ".kop — включить статус записи голосового\\n"
+                ".kop_off — выключить статус",
+                parse_mode="HTML"
+            )
+            return
+
+        if command == ".крестики":
+            game_id = random.randint(100000, 9999999)
+            while game_id in business_games:
+                game_id = random.randint(100000, 9999999)
+            business_games[game_id] = {
+                "type": "ttt", "connection_id": connection_id,
+                "chat_id": chat_id, "players": [owner_id, None],
+                "board": [" "] * 9, "turn": 0
+            }
+            await send_business(
+                "❌ <b>Крестики-нолики</b> ⭕\\n"
+                "Ты играешь за ❌. Пусть собеседник нажмёт любую клетку, чтобы присоединиться.",
+                reply_markup=business_ttt_keyboard(game_id, [" "] * 9),
+                parse_mode="HTML"
+            )
+            return
+
+        if command == ".knb":
+            game_id = random.randint(100000, 9999999)
+            while game_id in business_games:
+                game_id = random.randint(100000, 9999999)
+            business_games[game_id] = {
+                "type": "knb", "connection_id": connection_id,
+                "chat_id": chat_id, "players": [owner_id, None],
+                "choices": [None, None]
+            }
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🪨 Камень", callback_data=f"bizknb:{game_id}:rock"),
+                 InlineKeyboardButton(text="✂️ Ножницы", callback_data=f"bizknb:{game_id}:scissors")],
+                [InlineKeyboardButton(text="📄 Бумага", callback_data=f"bizknb:{game_id}:paper")]
+            ])
+            await send_business(
+                "🎮 <b>Камень — ножницы — бумага</b>\\n"
+                "Твой выбор уже доступен. Собеседник может присоединиться своим выбором.",
+                reply_markup=kb, parse_mode="HTML"
+            )
+            return
+
+        if command.startswith(".shek"):
+            parts = command.split()
+            if len(parts) != 2 or not parts[1].isdigit():
+                await send_business("Формат: .shek 5000")
+            else:
+                amount = min(int(parts[1]), 1_000_000)
+                await send_business(
+                    "🧾 <b>ШУТОЧНЫЙ ЧЕК — НЕ НАСТОЯЩИЙ</b>\\n\\n"
+                    f"💰 Условная сумма: <b>{amount:,} ₽</b>\\n"
+                    f"📅 {datetime.now().strftime('%d.%m.%Y %H:%M')}\\n\\n"
+                    "Перевод не выполнялся. Это только розыгрыш.",
+                    parse_mode="HTML"
+                )
+            return
+
+        if command == ".moom":
+            status = await send_business("🖥 Симуляция взлома... [░░░░░░░░░░] 0%")
+            for percent, bar in ((20, "▓▓░░░░░░░░"), (50, "▓▓▓▓▓░░░░░"), (80, "▓▓▓▓▓▓▓▓░░"), (100, "▓▓▓▓▓▓▓▓▓▓")):
+                await asyncio.sleep(0.7)
+                await bot.edit_message_text(
+                    chat_id=chat_id, message_id=status.message_id,
+                    text=f"🖥 Симуляция взлома... [{bar}] {percent}%",
+                    business_connection_id=connection_id
+                )
+            await bot.edit_message_text(
+                chat_id=chat_id, message_id=status.message_id,
+                text="🟢 <b>СИМУЛЯЦИЯ ЗАВЕРШЕНА</b>\\nНикакие аккаунты или устройства не затронуты.",
+                business_connection_id=connection_id, parse_mode="HTML"
+            )
+            return
+
+        if command.startswith(".jop"):
+            parts = command.split(maxsplit=2)
+            if len(parts) < 3:
+                await send_business("Формат: .jop 3 Привет (максимум 5 повторов)")
+            else:
+                try:
+                    count = int(parts[1])
+                except ValueError:
+                    count = 0
+                if not 1 <= count <= 5:
+                    await send_business("Можно повторить от 1 до 5 раз.")
+                else:
+                    for _ in range(count):
+                        await send_business(parts[2][:300])
+                        await asyncio.sleep(1)
+            return
+
+        if command == ".kop":
+            kop_key = (connection_id, chat_id)
+            if kop_key in business_kop_mode:
+                await send_business("Режим записи уже включён.")
+            else:
+                business_kop_mode.add(kop_key)
+                await send_business("🎙 Статус «записывает голосовое» включён.")
+                asyncio.create_task(business_kop_loop(connection_id, chat_id))
+            return
+
+        if command == ".kop_off":
+            business_kop_mode.discard((connection_id, chat_id))
+            await send_business("🛑 Статус записи выключен.")
+            return
+
+        # Остальные сообщения владельца — команды/служебные сообщения, не отвечаем на них ИИ.
         return
 
     user_text = message.text.strip()
@@ -2054,6 +2184,150 @@ async def handle_business_message(message: Message):
         log.exception("Telegram Business auto-reply failed")
         # При ошибке не отправляем выдуманный ответ; владелец увидит исходное сообщение.
 
+
+
+
+# Состояние игр и статуса записи в Telegram Business.
+business_games = {}
+business_kop_mode = set()
+
+def business_ttt_keyboard(game_id, board):
+    builder = InlineKeyboardBuilder()
+    for row in range(3):
+        buttons = []
+        for col in range(3):
+            idx = row * 3 + col
+            buttons.append(InlineKeyboardButton(
+                text=board[idx] if board[idx] != " " else "⬜",
+                callback_data=f"bizttt:{game_id}:{idx}"
+            ))
+        builder.row(*buttons)
+    return builder.as_markup()
+
+def business_ttt_winner(board):
+    for a, b, c in ((0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6)):
+        if board[a] != " " and board[a] == board[b] == board[c]:
+            return board[a]
+    return None
+
+async def business_kop_loop(connection_id, chat_id):
+    key = (connection_id, chat_id)
+    while key in business_kop_mode:
+        try:
+            await bot.send_chat_action(
+                chat_id=chat_id, action="record_voice",
+                business_connection_id=connection_id
+            )
+        except Exception:
+            log.exception("Business record_voice status failed")
+            business_kop_mode.discard(key)
+            break
+        await asyncio.sleep(4)
+
+@dp.callback_query(F.data.startswith("bizttt:"))
+async def business_ttt_callback(call: CallbackQuery):
+    try:
+        _, raw_id, raw_idx = call.data.split(":")
+        game_id, idx = int(raw_id), int(raw_idx)
+    except Exception:
+        await call.answer("Некорректный ход.")
+        return
+    game = business_games.get(game_id)
+    if not game or game["type"] != "ttt":
+        await call.answer("Эта игра уже завершена.")
+        return
+    if call.message.chat.id != game["chat_id"] or not 0 <= idx < 9:
+        await call.answer("Игра не найдена.")
+        return
+    uid = call.from_user.id
+    if game["players"][1] is None:
+        if uid == game["players"][0]:
+            await call.answer("Ждём второго игрока — собеседника.", show_alert=True)
+            return
+        game["players"][1] = uid
+    if uid != game["players"][game["turn"]]:
+        await call.answer("Сейчас ход другого игрока.")
+        return
+    if game["board"][idx] != " ":
+        await call.answer("Клетка уже занята.")
+        return
+    game["board"][idx] = "❌" if game["turn"] == 0 else "⭕"
+    winner = business_ttt_winner(game["board"])
+    draw = not winner and " " not in game["board"]
+    if winner or draw:
+        result = f"🏆 Победили {winner}!" if winner else "🤝 Ничья!"
+        business_games.pop(game_id, None)
+        text = "❌ <b>Крестики-нолики</b> ⭕\\n" + "\\n".join(
+            " ".join(game["board"][i:i+3]) for i in (0,3,6)
+        ) + f"\\n\\n{result}"
+        await bot.edit_message_text(
+            chat_id=game["chat_id"], message_id=call.message.message_id,
+            text=text, business_connection_id=game["connection_id"],
+            parse_mode="HTML"
+        )
+    else:
+        game["turn"] = 1 - game["turn"]
+        next_mark = "❌" if game["turn"] == 0 else "⭕"
+        text = "❌ <b>Крестики-нолики</b> ⭕\\n" + "\\n".join(
+            " ".join(game["board"][i:i+3]) for i in (0,3,6)
+        ) + f"\\n\\nХод {next_mark}."
+        await bot.edit_message_text(
+            chat_id=game["chat_id"], message_id=call.message.message_id,
+            text=text, business_connection_id=game["connection_id"],
+            reply_markup=business_ttt_keyboard(game_id, game["board"]),
+            parse_mode="HTML"
+        )
+    await call.answer()
+
+@dp.callback_query(F.data.startswith("bizknb:"))
+async def business_knb_callback(call: CallbackQuery):
+    try:
+        _, raw_id, choice = call.data.split(":")
+        game_id = int(raw_id)
+    except Exception:
+        await call.answer("Некорректный выбор.")
+        return
+    game = business_games.get(game_id)
+    if not game or game["type"] != "knb":
+        await call.answer("Эта игра уже завершена.")
+        return
+    if call.message.chat.id != game["chat_id"]:
+        await call.answer("Игра не найдена.")
+        return
+    uid = call.from_user.id
+    if uid == game["players"][0]:
+        slot = 0
+    elif game["players"][1] is None:
+        game["players"][1] = uid
+        slot = 1
+    elif uid == game["players"][1]:
+        slot = 1
+    else:
+        await call.answer("В этой игре уже два игрока.")
+        return
+    if game["choices"][slot] is not None:
+        await call.answer("Выбор уже сделан. Дождись соперника.")
+        return
+    game["choices"][slot] = choice
+    if all(game["choices"]):
+        a, b = game["choices"]
+        labels = {"rock": "🪨 Камень", "scissors": "✂️ Ножницы", "paper": "📄 Бумага"}
+        if a == b:
+            result = "🤝 Ничья!"
+        elif (a,b) in (("rock","scissors"),("scissors","paper"),("paper","rock")):
+            result = "🏆 Победил игрок 1!"
+        else:
+            result = "🏆 Победил игрок 2!"
+        business_games.pop(game_id, None)
+        await bot.edit_message_text(
+            chat_id=game["chat_id"], message_id=call.message.message_id,
+            text=f"🎮 <b>Результат</b>\\nИгрок 1: {labels[a]}\\nИгрок 2: {labels[b]}\\n\\n{result}",
+            business_connection_id=game["connection_id"], parse_mode="HTML"
+        )
+    else:
+        await call.answer("Выбор принят. Ждём второго игрока.", show_alert=True)
+        return
+    await call.answer()
 
 
 # ============ РАЗВЛЕКАТЕЛЬНЫЕ КОМАНДЫ И ИГРЫ ============
