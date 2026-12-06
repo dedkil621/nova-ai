@@ -2245,6 +2245,8 @@ async def business_ttt_callback(call: CallbackQuery):
             await call.answer("Ждём второго игрока — собеседника.", show_alert=True)
             return
         game["players"][1] = uid
+        await call.answer("Ты присоединился за ⭕. Сейчас ход ❌.", show_alert=True)
+        return
     if uid != game["players"][game["turn"]]:
         await call.answer("Сейчас ход другого игрока.")
         return
