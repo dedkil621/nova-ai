@@ -1975,7 +1975,13 @@ async def process_business_connection(connection: BusinessConnection):
                 (connection.id, owner_id)
             )
             await db.commit()
-        log.info("Telegram Business connected for owner %s", owner_id)
+        rights = getattr(connection, "rights", None)
+        log.info(
+            "Telegram Business connected: owner=%s can_reply=%s can_read_messages=%s",
+            owner_id,
+            getattr(rights, "can_reply", None),
+            getattr(rights, "can_read_messages", None),
+        )
     else:
         business_connection_owners.pop(connection.id, None)
         async with aiosqlite.connect(DB_PATH) as db:
@@ -1994,6 +2000,19 @@ async def handle_business_message(message: Message):
         return
 
     owner_id = business_connection_owners.get(connection_id)
+    log.info(
+        "Business message received: connection=%s chat=%s sender=%s owner=%s owner_message=%s is_command=%s sender_business_bot=%s",
+        connection_id,
+        message.chat.id,
+        message.from_user.id,
+        owner_id,
+        bool(owner_id is not None and message.from_user.id == owner_id),
+        message.text.strip().startswith("."),
+        bool(getattr(message, "sender_business_bot", None)),
+    )
+    # Do not process messages sent by NOVA itself.
+    if getattr(message, "sender_business_bot", None):
+        return
     if owner_id is None:
         async with aiosqlite.connect(DB_PATH) as db:
             cur = await db.execute(
@@ -2026,7 +2045,7 @@ async def handle_business_message(message: Message):
             await send_business(
                 "🛠 <b>Команды NOVA в Business</b>\\n\\n"
                 "🎮 Игры:\\n"
-                ".крестики — крестики-нолики с собеседником\\n"
+                ".крестики или .ttt — крестики-нолики с собеседником\\n"
                 ".knb — камень-ножницы-бумага\\n\\n"
                 "🎭 Приколы:\\n"
                 ".shek 5000 — шуточный чек (не настоящий)\\n"
@@ -2038,7 +2057,7 @@ async def handle_business_message(message: Message):
             )
             return
 
-        if command_lower == ".крестики":
+        if command_lower in {".крестики", ".ttt"}:
             game_id = random.randint(100000, 9999999)
             while game_id in business_games:
                 game_id = random.randint(100000, 9999999)
