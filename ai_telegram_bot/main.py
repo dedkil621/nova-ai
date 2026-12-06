@@ -2055,6 +2055,280 @@ async def handle_business_message(message: Message):
         # При ошибке не отправляем выдуманный ответ; владелец увидит исходное сообщение.
 
 
+
+# ============ РАЗВЛЕКАТЕЛЬНЫЕ КОМАНДЫ И ИГРЫ ============
+import random
+
+knb_games = {}
+ttt_games = {}
+kop_mode = set()
+
+def get_ttt_keyboard(board, game_id):
+    builder = InlineKeyboardBuilder()
+    for row_index in range(3):
+        buttons = []
+        for col_index in range(3):
+            idx = row_index * 3 + col_index
+            cell = board[idx]
+            label = cell if cell != " " else "⬜"
+            buttons.append(InlineKeyboardButton(
+                text=label, callback_data=f"ttt:{game_id}:{idx}"
+            ))
+        builder.row(*buttons)
+    return builder.as_markup()
+
+def ttt_winner(board):
+    lines = (
+        (0, 1, 2), (3, 4, 5), (6, 7, 8),
+        (0, 3, 6), (1, 4, 7), (2, 5, 8),
+        (0, 4, 8), (2, 4, 6)
+    )
+    for a, b, c in lines:
+        if board[a] != " " and board[a] == board[b] == board[c]:
+            return board[a]
+    return None
+
+@dp.message(F.text == ".help")
+async def cmd_help_dot(message: Message):
+    await message.answer(
+        "🛠 <b>Развлекательные команды NOVA</b>\\n\\n"
+        "🎮 <b>Игры:</b>\\n"
+        ".крестики — крестики-нолики на двух игроков\\n"
+        ".knb — камень-ножницы-бумага на двух игроков\\n\\n"
+        "🎭 <b>Приколы:</b>\\n"
+        ".shek 5000 — шуточный чек с пометкой «НЕ НАСТОЯЩИЙ»\\n"
+        ".moom — безопасная имитация взлома\\n"
+        ".jop 3 привет — повторить сообщение до 5 раз\\n"
+        ".kop — включить статус «записывает голосовое»\\n"
+        ".kop_off — выключить статус",
+        parse_mode="HTML"
+    )
+
+@dp.message(F.text == ".крестики")
+async def start_tictactoe(message: Message):
+    chat_id = message.chat.id
+    if chat_id in ttt_games:
+        await message.answer("В этом чате уже идёт игра. Завершите её сначала.")
+        return
+    ttt_games[chat_id] = {
+        "board": [" "] * 9,
+        "players": [message.from_user.id, None],
+        "turn": 0,
+        "message_id": None
+    }
+    sent = await message.answer(
+        "❌ <b>Крестики-нолики</b> ⭕\\n"
+        "Первый игрок — ❌. Второй игрок должен нажать любую клетку, чтобы присоединиться.\\n"
+        "Ход первого игрока:",
+        reply_markup=get_ttt_keyboard(ttt_games[chat_id]["board"], chat_id),
+        parse_mode="HTML"
+    )
+    ttt_games[chat_id]["message_id"] = sent.message_id
+
+@dp.callback_query(F.data.startswith("ttt:"))
+async def handle_ttt_move(call: CallbackQuery):
+    try:
+        _, game_id_raw, idx_raw = call.data.split(":")
+        game_id, idx = int(game_id_raw), int(idx_raw)
+    except (ValueError, AttributeError):
+        await call.answer("Некорректный ход.")
+        return
+    game = ttt_games.get(game_id)
+    if not game or call.message.chat.id != game_id:
+        await call.answer("Игра уже закончилась. Начните новую: .крестики")
+        return
+    if not 0 <= idx <= 8 or game["board"][idx] != " ":
+        await call.answer("Эта клетка уже занята.")
+        return
+
+    user_id = call.from_user.id
+    if game["players"][1] is None:
+        if user_id == game["players"][0]:
+            await call.answer("Ждём второго игрока — пусть он нажмёт на клетку.", show_alert=True)
+            return
+        game["players"][1] = user_id
+
+    current_player = game["players"][game["turn"]]
+    if user_id != current_player:
+        await call.answer("Сейчас ход другого игрока.")
+        return
+
+    mark = "❌" if game["turn"] == 0 else "⭕"
+    game["board"][idx] = mark
+    winner = ttt_winner(game["board"])
+    if winner:
+        result = f"🏆 Победили {winner}!"
+    elif " " not in game["board"]:
+        result = "🤝 Ничья!"
+    else:
+        game["turn"] = 1 - game["turn"]
+        next_mark = "❌" if game["turn"] == 0 else "⭕"
+        result = f"Ход игрока {next_mark}."
+
+    if winner or " " not in game["board"]:
+        ttt_games.pop(game_id, None)
+        await call.message.edit_text(
+            "❌ <b>Крестики-нолики</b> ⭕\\n"
+            + " ".join(game["board"][0:3]) + "\\n"
+            + " ".join(game["board"][3:6]) + "\\n"
+            + " ".join(game["board"][6:9]) + "\\n\\n"
+            + result + "\\nНачать заново: .крестики",
+            parse_mode="HTML"
+        )
+    else:
+        await call.message.edit_reply_markup(
+            reply_markup=get_ttt_keyboard(game["board"], game_id)
+        )
+        await call.message.edit_text(
+            "❌ <b>Крестики-нолики</b> ⭕\\n"
+            + " ".join(game["board"][0:3]) + "\\n"
+            + " ".join(game["board"][3:6]) + "\\n"
+            + " ".join(game["board"][6:9]) + "\\n\\n"
+            + result,
+            reply_markup=get_ttt_keyboard(game["board"], game_id),
+            parse_mode="HTML"
+        )
+    await call.answer()
+
+@dp.message(F.text == ".knb")
+async def start_knb(message: Message):
+    chat_id = message.chat.id
+    if chat_id in knb_games:
+        await message.answer("Игра уже идёт в этом чате.")
+        return
+    knb_games[chat_id] = {
+        "players": [message.from_user.id, None],
+        "choices": [None, None]
+    }
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🪨 Камень", callback_data="knb_rock"),
+         InlineKeyboardButton(text="✂️ Ножницы", callback_data="knb_scissors")],
+        [InlineKeyboardButton(text="📄 Бумага", callback_data="knb_paper")]
+    ])
+    await message.answer(
+        "🎮 <b>Камень — ножницы — бумага</b>\\n"
+        "Первый игрок уже зарегистрирован. Второй игрок присоединяется выбором. "
+        "Выборы скрыты до завершения раунда.",
+        reply_markup=kb, parse_mode="HTML"
+    )
+
+@dp.callback_query(F.data.startswith("knb_"))
+async def handle_knb_move(call: CallbackQuery):
+    chat_id = call.message.chat.id
+    game = knb_games.get(chat_id)
+    if not game:
+        await call.answer("Игра не найдена. Напишите .knb")
+        return
+    choice = call.data.removeprefix("knb_")
+    choices = {"rock", "scissors", "paper"}
+    if choice not in choices:
+        await call.answer("Неизвестный выбор.")
+        return
+    uid = call.from_user.id
+    if uid == game["players"][0]:
+        slot = 0
+    elif game["players"][1] is None:
+        game["players"][1] = uid
+        slot = 1
+    elif uid == game["players"][1]:
+        slot = 1
+    else:
+        await call.answer("Эта игра уже занята двумя игроками.")
+        return
+    if game["choices"][slot] is not None:
+        await call.answer("Ты уже сделал выбор. Дождись второго игрока.")
+        return
+    game["choices"][slot] = choice
+    if all(game["choices"]):
+        a, b = game["choices"]
+        names = {"rock": "🪨 Камень", "scissors": "✂️ Ножницы", "paper": "📄 Бумага"}
+        if a == b:
+            result = "🤝 Ничья!"
+        elif (a, b) in (("rock", "scissors"), ("scissors", "paper"), ("paper", "rock")):
+            result = "🏆 Победил игрок 1!"
+        else:
+            result = "🏆 Победил игрок 2!"
+        await call.message.edit_text(
+            "🎮 <b>Результат раунда</b>\\n"
+            f"Игрок 1: {names[a]}\\nИгрок 2: {names[b]}\\n\\n"
+            f"<b>{result}</b>\\nНовая игра: .knb",
+            parse_mode="HTML"
+        )
+        knb_games.pop(chat_id, None)
+    else:
+        await call.answer("Выбор принят. Ждём второго игрока.", show_alert=True)
+    if all(game["choices"]) if chat_id in knb_games else False:
+        pass
+
+@dp.message(F.text.startswith(".shek"))
+async def cmd_fake_receipt(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: .shek 5000")
+        return
+    amount = min(int(parts[1]), 1_000_000)
+    await message.answer(
+        "🧾 <b>ШУТОЧНЫЙ ЧЕК — НЕ НАСТОЯЩИЙ</b>\\n\\n"
+        f"💰 Условная сумма: <b>{amount:,} ₽</b>\\n"
+        f"📅 {datetime.now().strftime('%d.%m.%Y %H:%M')}\\n\\n"
+        "Это игровая имитация. Перевод не выполнялся, деньги не отправлялись.",
+        parse_mode="HTML"
+    )
+
+@dp.message(F.text == ".moom")
+async def cmd_fake_hack(message: Message):
+    msg = await message.answer("🖥 Запускаю симуляцию...\\n[░░░░░░░░░░] 0%")
+    for percent, bar in ((20, "▓▓░░░░░░░░"), (50, "▓▓▓▓▓░░░░░"), (80, "▓▓▓▓▓▓▓▓░░"), (100, "▓▓▓▓▓▓▓▓▓▓")):
+        await asyncio.sleep(0.7)
+        await msg.edit_text(f"🖥 Симуляция взлома...\\n[{bar}] {percent}%")
+    await asyncio.sleep(0.5)
+    await msg.edit_text("🟢 <b>СИМУЛЯЦИЯ ЗАВЕРШЕНА</b>\\nНикакие устройства или аккаунты не затронуты.", parse_mode="HTML")
+
+@dp.message(F.text.startswith(".jop"))
+async def cmd_repeat_fun(message: Message):
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3:
+        await message.answer("Формат: .jop 3 Привет (максимум 5 повторов)")
+        return
+    try:
+        count = int(parts[1])
+    except ValueError:
+        await message.answer("Количество должно быть числом.")
+        return
+    if not 1 <= count <= 5:
+        await message.answer("Можно повторить от 1 до 5 раз.")
+        return
+    repeated = parts[2][:300]
+    for _ in range(count):
+        await message.answer(repeated)
+        await asyncio.sleep(1)
+
+@dp.message(F.text == ".kop")
+async def cmd_kop_on(message: Message):
+    chat_id = message.chat.id
+    if chat_id in kop_mode:
+        await message.answer("Режим уже включён.")
+        return
+    kop_mode.add(chat_id)
+    await message.answer("🎙 Режим «Записывает голосовое» включён.")
+    asyncio.create_task(kop_loop(chat_id))
+
+@dp.message(F.text == ".kop_off")
+async def cmd_kop_off(message: Message):
+    kop_mode.discard(message.chat.id)
+    await message.answer("🛑 Режим записи выключен.")
+
+async def kop_loop(chat_id):
+    while chat_id in kop_mode:
+        try:
+            await bot.send_chat_action(chat_id=chat_id, action="record_voice")
+        except Exception:
+            log.exception("Could not send record_voice chat action")
+            kop_mode.discard(chat_id)
+            break
+        await asyncio.sleep(4)
+
+
 @dp.message(F.text)
 async def handle_text(message: Message):
     prompt = (message.text or "").strip()
