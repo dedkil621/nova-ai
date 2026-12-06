@@ -2011,6 +2011,7 @@ async def handle_business_message(message: Message):
     # Команды NOVA в Telegram Business выполняются только владельцем аккаунта.
     if message.from_user.id == owner_id:
         command = message.text.strip()
+        command_lower = command.casefold()
         chat_id = message.chat.id
         async def send_business(text, reply_markup=None, parse_mode=None):
             return await bot.send_message(
@@ -2021,7 +2022,7 @@ async def handle_business_message(message: Message):
                 parse_mode=parse_mode
             )
 
-        if command == ".help":
+        if command_lower == ".help":
             await send_business(
                 "🛠 <b>Команды NOVA в Business</b>\\n\\n"
                 "🎮 Игры:\\n"
@@ -2037,7 +2038,7 @@ async def handle_business_message(message: Message):
             )
             return
 
-        if command == ".крестики":
+        if command_lower == ".крестики":
             game_id = random.randint(100000, 9999999)
             while game_id in business_games:
                 game_id = random.randint(100000, 9999999)
@@ -2054,7 +2055,7 @@ async def handle_business_message(message: Message):
             )
             return
 
-        if command == ".knb":
+        if command_lower == ".knb":
             game_id = random.randint(100000, 9999999)
             while game_id in business_games:
                 game_id = random.randint(100000, 9999999)
@@ -2075,7 +2076,7 @@ async def handle_business_message(message: Message):
             )
             return
 
-        if command.startswith(".shek"):
+        if command_lower.startswith(".shek"):
             parts = command.split()
             if len(parts) != 2 or not parts[1].isdigit():
                 await send_business("Формат: .shek 5000")
@@ -2090,7 +2091,7 @@ async def handle_business_message(message: Message):
                 )
             return
 
-        if command == ".moom":
+        if command_lower == ".moom":
             status = await send_business("🖥 Симуляция взлома... [░░░░░░░░░░] 0%")
             for percent, bar in ((20, "▓▓░░░░░░░░"), (50, "▓▓▓▓▓░░░░░"), (80, "▓▓▓▓▓▓▓▓░░"), (100, "▓▓▓▓▓▓▓▓▓▓")):
                 await asyncio.sleep(0.7)
@@ -2106,7 +2107,7 @@ async def handle_business_message(message: Message):
             )
             return
 
-        if command.startswith(".jop"):
+        if command_lower.startswith(".jop"):
             parts = command.split(maxsplit=2)
             if len(parts) < 3:
                 await send_business("Формат: .jop 3 Привет (максимум 5 повторов)")
@@ -2123,7 +2124,7 @@ async def handle_business_message(message: Message):
                         await asyncio.sleep(1)
             return
 
-        if command == ".kop":
+        if command_lower == ".kop":
             kop_key = (connection_id, chat_id)
             if kop_key in business_kop_mode:
                 await send_business("Режим записи уже включён.")
@@ -2133,7 +2134,7 @@ async def handle_business_message(message: Message):
                 asyncio.create_task(business_kop_loop(connection_id, chat_id))
             return
 
-        if command == ".kop_off":
+        if command_lower == ".kop_off":
             business_kop_mode.discard((connection_id, chat_id))
             await send_business("🛑 Статус записи выключен.")
             return
