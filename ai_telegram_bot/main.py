@@ -2176,9 +2176,6 @@ async def handle_ttt_move(call: CallbackQuery):
             parse_mode="HTML"
         )
     else:
-        await call.message.edit_reply_markup(
-            reply_markup=get_ttt_keyboard(game["board"], game_id)
-        )
         await call.message.edit_text(
             "❌ <b>Крестики-нолики</b> ⭕\\n"
             + " ".join(game["board"][0:3]) + "\\n"
@@ -2257,8 +2254,7 @@ async def handle_knb_move(call: CallbackQuery):
         knb_games.pop(chat_id, None)
     else:
         await call.answer("Выбор принят. Ждём второго игрока.", show_alert=True)
-    if all(game["choices"]) if chat_id in knb_games else False:
-        pass
+
 
 @dp.message(F.text.startswith(".shek"))
 async def cmd_fake_receipt(message: Message):
