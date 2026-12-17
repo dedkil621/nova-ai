@@ -15,17 +15,12 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 DB_PATH = os.getenv("DB_PATH", "nova_v2.sqlite3")
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "16"))
 
-if not BOT_TOKEN:
-    raise RuntimeError("Не задан BOT_TOKEN")
-if not GROQ_API_KEY:
-    raise RuntimeError("Не задан GROQ_API_KEY")
-
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("nova")
 
-bot = Bot(token=BOT_TOKEN)
+bot = None
 dp = Dispatcher()
-groq = AsyncGroq(api_key=GROQ_API_KEY)
+groq = None
 
 PERSONAS = {
     "обычный": "Ты NOVA — полезный, спокойный и понятный ИИ-помощник. Отвечай на русском, если пользователь пишет по-русски.",
@@ -165,7 +160,13 @@ async def chat(message: Message):
         )
 
 async def main():
+    global bot, groq
     await init_db()
+    while not (os.getenv("BOT_TOKEN", "").strip() and os.getenv("GROQ_API_KEY", "").strip()):
+        log.warning("Ожидаю BOT_TOKEN и GROQ_API_KEY в переменных Railway.")
+        await asyncio.sleep(30)
+    bot = Bot(token=os.getenv("BOT_TOKEN", "").strip())
+    groq = AsyncGroq(api_key=os.getenv("GROQ_API_KEY", "").strip())
     log.info("NOVA 2.0 запускается")
     await dp.start_polling(bot)
 
