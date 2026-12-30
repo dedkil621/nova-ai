@@ -1,13 +1,16 @@
 services:
-  - type: worker
+  - type: web
     name: kristyusha-confession-bot
     runtime: python
-    plan: starter
+    plan: free
     rootDir: kristyusha-bot
     buildCommand: pip install -r requirements.txt
     startCommand: python bot.py
+    healthCheckPath: /
     envVars:
       - key: BOT_TOKEN
         sync: false
       - key: ADMIN_ID
         sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
