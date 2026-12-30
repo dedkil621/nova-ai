@@ -29,6 +29,20 @@ async def health(request: web.Request):
     return web.Response(text="Bot is running", status=200)
 
 
+def envelope_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🌷 Конверт №1", callback_data="envelope:1")],
+        [InlineKeyboardButton(text="✨ Конверт №2", callback_data="envelope:2")],
+        [InlineKeyboardButton(text="💌 Конверт №3", callback_data="envelope:3")],
+    ])
+
+
+def reveal_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Открыть главный конверт 💗", callback_data="reveal:final")]
+    ])
+
+
 def choices():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="❤️ Ты мне тоже нравишься", callback_data="answer:mutual")],
@@ -40,23 +54,11 @@ def choices():
 
 async def send_confession(message: Message):
     await message.answer(
-        "Иногда самые приятные вещи начинаются с обычного общения.\n\n"
-        "Мне нравится с тобой общаться, и я хотел сказать тебе кое-что важное."
-    )
-    await message.answer(
-        "Почему именно ты?\n\n"
-        "Потому что ты особенная по-своему, с тобой приятно разговаривать, "
-        "а твоя улыбка умеет делать день лучше. 🌷"
-    )
-    await message.answer(
-        "И ещё один маленький подарок — виртуальный букет! 💐\n\nА теперь самое главное…"
-    )
-    await message.answer(
-        "Кристюша, ты мне очень нравишься. 💗\n\n"
-        "Я не хочу торопить тебя или заставлять отвечать взаимностью. "
-        "Мне просто хотелось честно сказать о своих чувствах. "
-        "Какой бы ответ ты ни выбрала, я отнесусь к нему с уважением.",
-        reply_markup=choices()
+        "🎮 **МИНИ-КВЕСТ: ТРИ КОНВЕРТА**\n\n"
+        "Кристюша, у тебя есть три конверта. В каждом спрятана маленькая часть сюрприза. "
+        "Выбирай любой — порядок не важен 😊",
+        reply_markup=envelope_keyboard(),
+        parse_mode="Markdown",
     )
 
 
@@ -64,8 +66,8 @@ async def send_confession(message: Message):
 async def start(message: Message):
     await message.answer(
         "Привет, Кристюша! 💗\n\n"
-        "Я приготовил для тебя небольшой сюрприз. Здесь нет правильных или неправильных ответов — "
-        "просто нажимай дальше, если тебе интересно 😊",
+        "Для тебя приготовлен маленький интерактивный сюрприз. "
+        "Это займёт всего минуту, а в конце будет кое-что важное 😊",
         reply_markup=ReplyKeyboardMarkup(
             keyboard=[[KeyboardButton(text="Начать 💌")]],
             resize_keyboard=True,
@@ -85,9 +87,32 @@ async def handle_buttons(call: CallbackQuery):
     data = call.data or ""
     logging.info("BUTTON CALLBACK received: %r from user %s", data, call.from_user.id)
 
-    if data == "begin":
-        await call.answer("Открываю 💗")
-        await send_confession(call.message)
+    if data.startswith("envelope:"):
+        number = data.split(":", 1)[1]
+        notes = {
+            "1": "🌷 **Первый конверт — тёплые слова**\n\nС тобой даже обычный разговор может стать приятным воспоминанием.",
+            "2": "✨ **Второй конверт — маленький секрет**\n\nИногда человек сам не замечает, сколько хорошего приносит окружающим. Ты как раз такая.",
+            "3": "💌 **Третий конверт — подсказка**\n\nЭтот сюрприз придумал человек, которому ты действительно небезразлична.",
+        }
+        await call.answer("Конверт открыт 💗")
+        await call.message.answer(notes.get(number, "Конверт пустой 🙈"))
+        await call.message.answer(
+            "Остался главный конверт. Открыть его?",
+            reply_markup=reveal_keyboard()
+        )
+        return
+
+    if data == "reveal:final":
+        await call.answer("Самое важное внутри 💗")
+        await call.message.answer(
+            "💗 **ГЛАВНЫЙ КОНВЕРТ**\n\n"
+            "Кристюша, я хочу сказать прямо: ты мне очень нравишься. "
+            "Мне приятно с тобой общаться, и я хотел, чтобы ты об этом знала.\n\n"
+            "Не нужно отвечать сразу или чувствовать себя обязанной. "
+            "Любой твой честный ответ будет принят с уважением.",
+            reply_markup=choices(),
+            parse_mode="Markdown",
+        )
         return
 
     if data.startswith("answer:"):
@@ -99,7 +124,7 @@ async def handle_buttons(call: CallbackQuery):
             "think": "🙈 Мне нужно подумать",
         }
         selected = labels.get(key, "Ответ не распознан")
-        await call.answer("Спасибо за ответ 💗")
+        await call.answer("Ответ принят 💗")
         await call.message.answer("Спасибо, что ответила честно. 💗")
         if ADMIN_ID:
             user = call.from_user
@@ -113,8 +138,12 @@ async def handle_buttons(call: CallbackQuery):
                 logging.exception("Не удалось отправить уведомление админу")
         return
 
+    if data == "begin":
+        await call.answer("Открываю 💗")
+        await send_confession(call.message)
+        return
+
     await call.answer("Кнопка получена")
-    await call.message.answer("Кнопка сработала, но команда не распознана. Напиши /start.")
 
 
 async def on_startup(app: web.Application):
