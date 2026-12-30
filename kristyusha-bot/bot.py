@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 
@@ -9,7 +8,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
 TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+ADMIN_ID = int(os.getenv("ADMIN_ID", os.getenv("admin_id", "0")))
 BASE_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
@@ -92,11 +91,16 @@ async def answer(call: CallbackQuery):
 
 
 async def on_startup(app: web.Application):
+    me = await bot.get_me()
+    logging.info("Telegram token belongs to bot @%s (id=%s)", me.username, me.id)
     await bot.set_webhook(
         url=f"{BASE_URL}{WEBHOOK_PATH}",
         secret_token=WEBHOOK_SECRET or None,
         drop_pending_updates=True,
     )
+    info = await bot.get_webhook_info()
+    logging.info("Webhook configured: url=%s pending=%s last_error=%s",
+                 info.url, info.pending_update_count, info.last_error_message)
 
 
 async def on_shutdown(app: web.Application):
