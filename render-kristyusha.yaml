@@ -10,7 +10,5 @@ services:
     envVars:
       - key: BOT_TOKEN
         sync: false
-      - key: ADMIN_ID
-        sync: false
       - key: WEBHOOK_SECRET
         generateValue: true
