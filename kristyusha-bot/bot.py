@@ -30,26 +30,35 @@ async def health(request: web.Request):
 
 
 def envelope_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🌷 Конверт №1", callback_data="envelope:1")],
-        [InlineKeyboardButton(text="✨ Конверт №2", callback_data="envelope:2")],
-        [InlineKeyboardButton(text="💌 Конверт №3", callback_data="envelope:3")],
-    ])
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🌷 Конверт №1"), KeyboardButton(text="✨ Конверт №2")],
+            [KeyboardButton(text="💌 Конверт №3")],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
 
 
 def reveal_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Открыть главный конверт 💗", callback_data="reveal:final")]
-    ])
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="Открыть главный конверт 💗")]],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
 
 
 def choices():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="❤️ Ты мне тоже нравишься", callback_data="answer:mutual")],
-        [InlineKeyboardButton(text="🥹 Мне очень приятно", callback_data="answer:kind")],
-        [InlineKeyboardButton(text="💗 Хочу узнать тебя поближе", callback_data="answer:know")],
-        [InlineKeyboardButton(text="🙈 Мне нужно подумать", callback_data="answer:think")],
-    ])
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="❤️ Ты мне тоже нравишься")],
+            [KeyboardButton(text="🥹 Мне очень приятно")],
+            [KeyboardButton(text="💗 Хочу узнать тебя поближе")],
+            [KeyboardButton(text="🙈 Мне нужно подумать")],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
 
 
 async def send_confession(message: Message):
@@ -80,6 +89,53 @@ async def start(message: Message):
 async def begin_text(message: Message):
     logging.info("START TEXT BUTTON received from user %s", message.from_user.id)
     await send_confession(message)
+
+
+
+
+@dp.message(F.text.in_({"🌷 Конверт №1", "✨ Конверт №2", "💌 Конверт №3"}))
+async def open_envelope(message: Message):
+    notes = {
+        "🌷 Конверт №1": "🌷 **Первый конверт — тёплые слова**\\n\\nС тобой даже обычный разговор может стать приятным воспоминанием.",
+        "✨ Конверт №2": "✨ **Второй конверт — маленький секрет**\\n\\nИногда человек сам не замечает, сколько хорошего приносит окружающим. Ты как раз такая.",
+        "💌 Конверт №3": "💌 **Третий конверт — подсказка**\\n\\nЭтот сюрприз придумал человек, которому ты действительно небезразлична.",
+    }
+    logging.info("ENVELOPE TEXT received: %s", message.text)
+    await message.answer(notes[message.text], parse_mode="Markdown")
+    await message.answer("Остался главный конверт. Открыть его?", reply_markup=reveal_keyboard())
+
+
+@dp.message(F.text == "Открыть главный конверт 💗")
+async def open_final(message: Message):
+    logging.info("FINAL ENVELOPE TEXT received from %s", message.from_user.id)
+    await message.answer(
+        "💗 **ГЛАВНЫЙ КОНВЕРТ**\\n\\n"
+        "Кристюша, я хочу сказать прямо: ты мне очень нравишься. "
+        "Мне приятно с тобой общаться, и я хотел, чтобы ты об этом знала.\\n\\n"
+        "Не нужно отвечать сразу или чувствовать себя обязанной. "
+        "Любой твой честный ответ будет принят с уважением.",
+        reply_markup=choices(),
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_({
+    "❤️ Ты мне тоже нравишься",
+    "🥹 Мне очень приятно",
+    "💗 Хочу узнать тебя поближе",
+    "🙈 Мне нужно подумать",
+}))
+async def answer_text(message: Message):
+    selected = message.text
+    logging.info("ANSWER TEXT received: %s from %s", selected, message.from_user.id)
+    await message.answer("Спасибо, что ответила честно. 💗")
+    if ADMIN_ID:
+        user = message.from_user
+        who = f"@{user.username}" if user.username else user.full_name
+        try:
+            await bot.send_message(ADMIN_ID, f"Ответ Кристюши: {selected}\\nОт: {who}\\nTelegram ID: {user.id}")
+        except Exception:
+            logging.exception("Не удалось отправить уведомление админу")
 
 
 @dp.callback_query()
