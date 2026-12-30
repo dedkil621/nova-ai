@@ -2,9 +2,12 @@ import logging
 import os
 
 from aiohttp import web
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import (
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton,
+)
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
 TOKEN = os.getenv("BOT_TOKEN")
@@ -35,16 +38,46 @@ def choices():
     ])
 
 
+async def send_confession(message: Message):
+    await message.answer(
+        "Иногда самые приятные вещи начинаются с обычного общения.\n\n"
+        "Мне нравится с тобой общаться, и я хотел сказать тебе кое-что важное."
+    )
+    await message.answer(
+        "Почему именно ты?\n\n"
+        "Потому что ты особенная по-своему, с тобой приятно разговаривать, "
+        "а твоя улыбка умеет делать день лучше. 🌷"
+    )
+    await message.answer(
+        "И ещё один маленький подарок — виртуальный букет! 💐\n\nА теперь самое главное…"
+    )
+    await message.answer(
+        "Кристюша, ты мне очень нравишься. 💗\n\n"
+        "Я не хочу торопить тебя или заставлять отвечать взаимностью. "
+        "Мне просто хотелось честно сказать о своих чувствах. "
+        "Какой бы ответ ты ни выбрала, я отнесусь к нему с уважением.",
+        reply_markup=choices()
+    )
+
+
 @dp.message(CommandStart())
 async def start(message: Message):
     await message.answer(
         "Привет, Кристюша! 💗\n\n"
         "Я приготовил для тебя небольшой сюрприз. Здесь нет правильных или неправильных ответов — "
         "просто нажимай дальше, если тебе интересно 😊",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Начать 💌", callback_data="begin")]
-        ])
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Начать 💌")]],
+            resize_keyboard=True,
+            is_persistent=True,
+        )
     )
+
+
+@dp.message(F.text == "Начать 💌")
+async def begin_text(message: Message):
+    logging.info("START TEXT BUTTON received from user %s", message.from_user.id)
+    await send_confession(message)
 
 
 @dp.callback_query()
@@ -54,25 +87,7 @@ async def handle_buttons(call: CallbackQuery):
 
     if data == "begin":
         await call.answer("Открываю 💗")
-        await call.message.answer(
-            "Иногда самые приятные вещи начинаются с обычного общения.\n\n"
-            "Мне нравится с тобой общаться, и я хотел сказать тебе кое-что важное."
-        )
-        await call.message.answer(
-            "Почему именно ты?\n\n"
-            "Потому что ты особенная по-своему, с тобой приятно разговаривать, "
-            "а твоя улыбка умеет делать день лучше. 🌷"
-        )
-        await call.message.answer(
-            "И ещё один маленький подарок — виртуальный букет! 💐\n\nА теперь самое главное…"
-        )
-        await call.message.answer(
-            "Кристюша, ты мне очень нравишься. 💗\n\n"
-            "Я не хочу торопить тебя или заставлять отвечать взаимностью. "
-            "Мне просто хотелось честно сказать о своих чувствах. "
-            "Какой бы ответ ты ни выбрала, я отнесусь к нему с уважением.",
-            reply_markup=choices()
-        )
+        await send_confession(call.message)
         return
 
     if data.startswith("answer:"):
