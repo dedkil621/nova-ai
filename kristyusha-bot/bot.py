@@ -107,6 +107,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     app = web.Application()
     app.router.add_get("/", health)
+    app.router.add_get("/healthz", health)
     SimpleRequestHandler(
         dispatcher=dp,
         bot=bot,
