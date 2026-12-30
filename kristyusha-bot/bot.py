@@ -2,15 +2,22 @@ import asyncio
 import logging
 import os
 
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+BASE_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+WEBHOOK_PATH = "/webhook"
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
 
 if not TOKEN:
     raise RuntimeError("Set BOT_TOKEN in Render environment variables")
+if not BASE_URL:
+    raise RuntimeError("RENDER_EXTERNAL_URL is missing")
 
 bot = Bot(TOKEN)
 dp = Dispatcher()
@@ -46,10 +53,7 @@ async def begin(call: CallbackQuery):
         "Потому что ты особенная по-своему, с тобой приятно разговаривать, "
         "а твоя улыбка умеет делать день лучше. 🌷"
     )
-    await call.message.answer(
-        "И ещё один маленький подарок — виртуальный букет! 💐\n\n"
-        "А теперь самое главное…"
-    )
+    await call.message.answer("И ещё один маленький подарок — виртуальный букет! 💐\n\nА теперь самое главное…")
     await call.message.answer(
         "Кристюша, ты мне очень нравишься. 💗\n\n"
         "Я не хочу торопить тебя или заставлять отвечать взаимностью. "
@@ -74,17 +78,32 @@ async def answer(call: CallbackQuery):
         user = call.from_user
         who = f"@{user.username}" if user.username else user.full_name
         try:
-            await bot.send_message(
-                ADMIN_ID,
-                f"Ответ Кристюши: {selected}\nОт: {who}\nTelegram ID: {user.id}"
-            )
+            await bot.send_message(ADMIN_ID, f"Ответ Кристюши: {selected}\nОт: {who}\nTelegram ID: {user.id}")
         except Exception:
             logging.exception("Не удалось отправить уведомление админу")
 
-async def main():
+async def on_startup(app: web.Application):
+    await bot.set_webhook(
+        url=f"{BASE_URL}{WEBHOOK_PATH}",
+        secret_token=WEBHOOK_SECRET or None,
+        drop_pending_updates=True,
+    )
+
+async def on_shutdown(app: web.Application):
+    await bot.session.close()
+
+def main():
     logging.basicConfig(level=logging.INFO)
-    await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+    app = web.Application()
+    SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        secret_token=WEBHOOK_SECRET or None,
+    ).register(app, path=WEBHOOK_PATH)
+    setup_application(app, dp, bot=bot)
+    app.on_startup.append(on_startup)
+    app.on_shutdown.append(on_shutdown)
+    web.run_app(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
