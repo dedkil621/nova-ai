@@ -22,6 +22,11 @@ if not BASE_URL:
 bot = Bot(TOKEN)
 dp = Dispatcher()
 
+
+async def health(request: web.Request):
+    return web.Response(text="Krisyusha bot is running", status=200)
+
+
 def choices():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="❤️ Ты мне тоже нравишься", callback_data="answer:mutual")],
@@ -29,6 +34,7 @@ def choices():
         [InlineKeyboardButton(text="💗 Хочу узнать тебя поближе", callback_data="answer:know")],
         [InlineKeyboardButton(text="🙈 Мне нужно подумать", callback_data="answer:think")],
     ])
+
 
 @dp.message(CommandStart())
 async def start(message: Message):
@@ -40,6 +46,7 @@ async def start(message: Message):
             [InlineKeyboardButton(text="Начать 💌", callback_data="begin")]
         ])
     )
+
 
 @dp.callback_query(F.data == "begin")
 async def begin(call: CallbackQuery):
@@ -62,6 +69,7 @@ async def begin(call: CallbackQuery):
         reply_markup=choices()
     )
 
+
 @dp.callback_query(F.data.startswith("answer:"))
 async def answer(call: CallbackQuery):
     key = call.data.split(":", 1)[1]
@@ -82,6 +90,7 @@ async def answer(call: CallbackQuery):
         except Exception:
             logging.exception("Не удалось отправить уведомление админу")
 
+
 async def on_startup(app: web.Application):
     await bot.set_webhook(
         url=f"{BASE_URL}{WEBHOOK_PATH}",
@@ -89,12 +98,15 @@ async def on_startup(app: web.Application):
         drop_pending_updates=True,
     )
 
+
 async def on_shutdown(app: web.Application):
     await bot.session.close()
+
 
 def main():
     logging.basicConfig(level=logging.INFO)
     app = web.Application()
+    app.router.add_get("/", health)
     SimpleRequestHandler(
         dispatcher=dp,
         bot=bot,
@@ -104,6 +116,7 @@ def main():
     app.on_startup.append(on_startup)
     app.on_shutdown.append(on_shutdown)
     web.run_app(app, host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
+
 
 if __name__ == "__main__":
     main()
